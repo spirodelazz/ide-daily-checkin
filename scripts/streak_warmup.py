@@ -129,7 +129,11 @@ def find_node():
 
 
 def find_cli():
-    """定位 app.asar.unpacked/cli/bin/codebuddy。"""
+    """定位 app.asar.unpacked/cli/bin/codebuddy。
+
+    新版客户端把主体搬进 `<安装目录>/versions/<版本>/`，CLI 随之移动；旧布局在安装
+    目录本身。两种都要认，多版本时取最高版本。
+    """
     override = os.environ.get("WORKBUDDY_CLI")
     if override and os.path.exists(override):
         return override
@@ -145,9 +149,10 @@ def find_cli():
     for root in roots:
         if not root:
             continue
-        cand = os.path.join(root, "resources", "app.asar.unpacked", "cli", "bin", "codebuddy")
-        if os.path.exists(cand):
-            return cand
+        for base in signin.versioned_install_dirs(root) + [root]:
+            cand = os.path.join(base, "resources", "app.asar.unpacked", "cli", "bin", "codebuddy")
+            if os.path.exists(cand):
+                return cand
     return None
 
 

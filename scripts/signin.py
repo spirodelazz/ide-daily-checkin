@@ -407,6 +407,73 @@ def _windows_registry_runtimes():
                 continue
 
 
+def _version_key(name):
+    """把 "5.12.1" 这类目录名转成可比较的元组；不是纯数字版本号就返回 None。"""
+    if re.fullmatch(r"\d+(?:\.\d+)*", name) is None:
+        return None
+    return tuple(int(part) for part in name.split("."))
+
+
+def versioned_install_dirs(install_dir):
+    """versions/<版本>/ 下的主体目录，按版本号从高到低排列。
+
+    新版客户端把 Electron 主体与 CLI 一起搬进 versions/<版本>/，根目录只留启动器。
+    """
+    try:
+        entries = os.listdir(os.path.join(install_dir, "versions"))
+    except OSError:
+        return []
+    versioned = []
+    for name in entries:
+        key = _version_key(name)
+        path = os.path.join(install_dir, "versions", name)
+        if key is not None and os.path.isdir(path):
+            versioned.append((key, path))
+    versioned.sort(reverse=True)
+    return [path for _, path in versioned]
+
+
+def _versioned_runtimes(install_dir):
+    """新布局下 Electron 主体在 versions/<版本>/WorkBuddy-app.exe。
+
+    根目录的 WorkBuddy.exe 已退化为启动器（C# 引导程序）：不解释 -e 参数，只往 stdout
+    打一行 activation-log 就拉起子进程。拿它当 runtime 时，凭据助手永远拿不到 JSON，
+    表现为 HELPER_PROTOCOL——客户端升级当天签到就开始全灭。多版本共存时取最高版本。
+    """
+    runtimes = []
+    for version_dir in versioned_install_dirs(install_dir):
+        path = os.path.join(version_dir, "WorkBuddy-app.exe")
+        if os.path.isfile(path):
+            runtimes.append(path)
+    return runtimes
+
+
+def _install_runtimes(install_dir):
+    """同一安装目录下的 runtime 候选，能解密的排前面，旧布局的根启动器最后兜底。"""
+    if not install_dir:
+        return []
+    return _versioned_runtimes(install_dir) + [os.path.join(install_dir, "WorkBuddy.exe")]
+
+
+def _candidate_runtimes():
+    home = os.path.expanduser("~")
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
+        install_dirs = [os.path.join(local, "Programs", "WorkBuddy")]
+        for name in ("ProgramFiles", "ProgramFiles(x86)"):
+            if os.environ.get(name):
+                install_dirs.append(os.path.join(os.environ[name], "WorkBuddy"))
+        for install_dir in install_dirs:
+            yield from _install_runtimes(install_dir)
+        with closing(_windows_registry_runtimes()) as entries:
+            for registered in entries:
+                # 安装路径来自注册表时同样要按新布局展开，否则只会拿到根启动器
+                yield from _install_runtimes(ntpath.dirname(registered))
+    elif sys.platform == "darwin":
+        for root in ("/Applications", os.path.join(home, "Applications")):
+            yield _mac_runtime(os.path.join(root, "WorkBuddy.app"))
+
+
 def find_workbuddy_runtime():
     override = os.environ.get("WORKBUDDY_EXE")
     if override:
@@ -414,25 +481,9 @@ def find_workbuddy_runtime():
         if not os.path.isfile(path) or (os.name != "nt" and not os.access(path, os.X_OK)):
             raise AuthError("INVALID_RUNTIME_PATH")
         return path
-    home = os.path.expanduser("~")
-    candidates = []
-    if sys.platform == "win32":
-        local = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
-        candidates.append(os.path.join(local, "Programs", "WorkBuddy", "WorkBuddy.exe"))
-        for name in ("ProgramFiles", "ProgramFiles(x86)"):
-            if os.environ.get(name):
-                candidates.append(os.path.join(os.environ[name], "WorkBuddy", "WorkBuddy.exe"))
-    elif sys.platform == "darwin":
-        candidates = [_mac_runtime(os.path.join(root, "WorkBuddy.app"))
-                      for root in ("/Applications", os.path.join(home, "Applications"))]
-    for path in candidates:
+    for path in _candidate_runtimes():
         if path and os.path.isfile(path) and (os.name == "nt" or os.access(path, os.X_OK)):
             return os.path.abspath(path)
-    if sys.platform == "win32":
-        with closing(_windows_registry_runtimes()) as entries:
-            registered = next(entries, None)
-        if registered:
-            return registered
     raise AuthError("RUNTIME_NOT_FOUND")
 
 

@@ -16,6 +16,8 @@ run_all_checkin.py → signin.py silent-poll
 
 凭据不落盘。运行时拉起客户端安装目录里的 runtime 辅助进程解密磁盘上的凭据文件，GUI 不必在运行。会话失效时在桌面端重新登录，脚本会自动重新探测，无需手工提取。客户端升级不改凭据路径与格式（当前 `sym-v1`），`signin.py doctor` 可随时复核运行时与凭据是否仍被识别。
 
+运行时按布局分两种：5.12 起 Electron 主体在 `versions\<版本>\WorkBuddy-app.exe`，根目录的 `WorkBuddy.exe` 只是启动器——它不执行 `-e`，只往 stdout 打一行 `activation-log` 就拉起子进程。脚本取最高版本的 `WorkBuddy-app.exe`，旧布局才退回根目录的 `WorkBuddy.exe`；多版本共存不需要手工指定，`WORKBUDDY_EXE` 仍可强制覆盖。
+
 ## 任务
 
 | 任务名 | 用途 | 触发 | 时限 | 隐藏 |
@@ -107,7 +109,7 @@ $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatt
 Register-ScheduledTask -TaskName 'WorkBuddyStreakWarmup' -Action $action -Trigger @($t1,$t2) -Settings $settings -Force
 ```
 
-CLI 定位规则（`scripts\streak_warmup.py` 内）：`WORKBUDDY_CLI` 优先，其次是 `WORKBUDDY_HOME`、`D:\WorkBuddy`、`C:\Program Files\WorkBuddy`、`%LOCALAPPDATA%\Programs\WorkBuddy` 下的 `resources\app.asar.unpacked\cli\bin\codebuddy`。node 取 `~/.workbuddy/binaries/node/versions/*/node.exe` 中最新的一个，没有再退回 PATH。
+CLI 定位规则（`scripts\streak_warmup.py` 内）：`WORKBUDDY_CLI` 优先，其次是 `WORKBUDDY_HOME`、`D:\WorkBuddy`、`C:\Program Files\WorkBuddy`、`%LOCALAPPDATA%\Programs\WorkBuddy` 下的 `resources\app.asar.unpacked\cli\bin\codebuddy`。与运行时同理，每个安装目录先按版本号从高到低查 `versions\<版本>\`，再查目录本身。node 取 `~/.workbuddy/binaries/node/versions/*/node.exe` 中最新的一个，没有再退回 PATH。
 
 bundle 变体按发行版实际产物选择：存在 `dist\codebuddy-headless.js` 或 `dist\codebuddy.js` 时用入口的默认分派；只有 `dist\codebuddy-lite-wb.mjs` 时（约 2026-10 起的精简包）必须设 `CODEBUDDY_FORCE_LITE_WB_BUNDLE=1`，否则 `bin\codebuddy` 带 `-p` 会分派到 headless 产物并报 `Cannot find module '../dist/codebuddy'`。
 
@@ -161,6 +163,7 @@ python scripts\signin.py doctor
 | 连签天数与签到天数对不上 | 两个独立计数，见上文对照表 |
 | `AUTH_ERROR` / `NO_AUTH` | 桌面端重新登录后跑 `python scripts\signin.py doctor` 复核 |
 | 客户端升级后签到失败 | 先跑 `doctor` 看 `runtime` 与 `credential_format` 是否仍被识别；升级不改凭据路径，失败多为登录态失效 |
+| `AUTH_ERROR` + `reason=HELPER_PROTOCOL` | 凭据助手拿不到 JSON：多半是把根目录启动器当成了 runtime（`doctor` 的 `runtime` 若指向 `<安装目录>\WorkBuddy.exe` 即是）。新版主体在 `versions\<版本>\WorkBuddy-app.exe`，脚本会自动选取；仍需手工干预时用 `WORKBUDDY_EXE` 指向该文件 |
 | 保活日志报 `Cannot find module '../dist/codebuddy'` | 新版只剩 lite 产物，须设 `CODEBUDDY_FORCE_LITE_WB_BUNDLE=1`（脚本已自动判断） |
 
 ## 相关文件

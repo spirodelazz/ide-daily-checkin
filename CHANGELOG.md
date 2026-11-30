@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-11-30
+
+### Fixed
+
+- WorkBuddy 5.12.1 起客户端目录改为 `versions\<版本>\WorkBuddy-app.exe`，根目录的 `WorkBuddy.exe` 退化为启动器：它不执行 `-e`，只往 stdout 打 `activation-log` 后拉起子进程。`signin.py` 仍按旧布局取根目录 exe，凭据助手拿到的不是 JSON，11-28 12:20 起每一轮都是 `AUTH_ERROR` / `HELPER_PROTOCOL`，连续三个时点的签到与成长中心全部空转
+- `find_workbuddy_runtime()` 先按版本号从高到低展开 `versions\<版本>\WorkBuddy-app.exe`，旧布局才退回根目录 exe；注册表给出的安装路径同样按新布局展开。`streak_warmup.py` 的 CLI 定位同步修好——5.12.1 的 `cli\bin\codebuddy` 也搬进了版本目录，11-29 起保活日志是「读取凭证失败」加「探针输出无法解析」双错
+
+### Notes
+
+- 修复后 `signin.py doctor` 的 `runtime` 指向 `D:\WorkBuddy\versions\5.12.1\WorkBuddy-app.exe`（Electron 37.10.3），签到恢复正常：11-30 19:56 补签成功 +100，连签 61 天、累计 6100 积分
+- 漏掉的 11-29 无法再补领当天签到；11-30 补签后服务端返回连签 61 天，签到未清零
+
 ## 2026-11-14
 
 ### Added
