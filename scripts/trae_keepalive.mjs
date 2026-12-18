@@ -12,6 +12,7 @@
 // 用法：node trae_keepalive.mjs [--threshold 3] [--timeout 120] [--dry-run] [--status]
 // 退出码：0=无需处理/已续期成功  1=续期失败  2=凭据读取失败（未登录或信封变更）
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -43,6 +44,15 @@ function logRun(rec) {
 }
 
 function traeExe() {
+  if (process.platform === 'darwin') {
+    const home = os.homedir();
+    const cands = [
+      process.env.TRAE_EXE || '',
+      '/Applications/Trae CN.app/Contents/MacOS/Electron',
+      path.join(home, 'Applications', 'Trae CN.app', 'Contents', 'MacOS', 'Electron'),
+    ];
+    return cands.find(p => p && fs.existsSync(p)) || null;
+  }
   const local = process.env.LOCALAPPDATA || '';
   const pf = process.env.ProgramFiles || 'C:\\Program Files';
   const cands = [
@@ -55,6 +65,14 @@ function traeExe() {
 }
 
 function traeRunning() {
+  if (process.platform === 'darwin') {
+    try {
+      execFileSync('pgrep', ['-f', 'Trae CN.app/Contents/MacOS/Electron'], { stdio: 'ignore', timeout: 15000 });
+      return true;
+    } catch {
+      return false;
+    }
+  }
   try {
     const out = execFileSync('tasklist', ['/FI', 'IMAGENAME eq Trae CN.exe', '/NH'], {
       encoding: 'utf-8', windowsHide: true, timeout: 15000,
@@ -104,8 +122,8 @@ async function main() {
 
   const exe = traeExe();
   if (!exe) {
-    console.log('❌ 找不到 Trae CN.exe，请设置 TRAE_EXE 环境变量');
-    logRun({ result: 'ERROR', msg: '找不到 Trae CN.exe', uid: info.userId });
+    console.log('❌ 找不到 Trae CN 客户端，请设置 TRAE_EXE 环境变量');
+    logRun({ result: 'ERROR', msg: '找不到 Trae CN 客户端', uid: info.userId });
     return 1;
   }
 

@@ -5,7 +5,9 @@
 ## 原理
 
 ```
-桌面端登录 → 写入加密凭据（%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth\workbuddy-desktop.info）
+桌面端登录 → 写入加密凭据（Windows: %LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth\workbuddy-desktop.info；
+                                  macOS 5.13.1+: ~/.workbuddy/auth/workbuddy-desktop.info，
+                                  旧位置 ~/Library/Application Support/CodeBuddyExtension/... 兜底）
     ↓ 每日定时
 run_all_checkin.py → signin.py silent-poll
     ├─ find_workbuddy_runtime() 定位客户端 → _run_auth_helper() 原生接口解密会话
@@ -18,6 +20,8 @@ run_all_checkin.py → signin.py silent-poll
 
 运行时按布局分两种：5.12 起 Electron 主体在 `versions\<版本>\WorkBuddy-app.exe`，根目录的 `WorkBuddy.exe` 只是启动器——它不执行 `-e`，只往 stdout 打一行 `activation-log` 就拉起子进程。脚本取最高版本的 `WorkBuddy-app.exe`，旧布局才退回根目录的 `WorkBuddy.exe`；多版本共存不需要手工指定，`WORKBUDDY_EXE` 仍可强制覆盖。
 
+macOS 下运行时从 `/Applications/WorkBuddy.app/Contents/Info.plist` 的 `CFBundleExecutable` 读出（当前为 `Contents/MacOS/Electron`），`~/Applications/WorkBuddy.app` 也认；凭据解密走同一个 `AUTH_HELPER_JS`，`signin.py doctor` 可复核。macOS 5.13.1 起客户端把凭据从 `~/Library/Application Support/CodeBuddyExtension/Data/Public/auth/` 迁到 `~/.workbuddy/auth/`，旧位置会残留过期文件，脚本因此优先读 `~/.workbuddy/auth/workbuddy-desktop.info`。
+
 ## 任务
 
 | 任务名 | 用途 | 触发 | 时限 | 隐藏 |
@@ -26,6 +30,15 @@ run_all_checkin.py → signin.py silent-poll
 | `WorkBuddyStreakWarmup` | 跑一次无头会话，保成长中心连签 | 10:00，失败当日 18:00 重试 | 10 分钟 | 否 |
 
 触发器 `StartBoundary` 按本地时间填，任务 XML 内部存 UTC（10:20 对应 `02:20:00Z`）。
+
+macOS 用 launchd LaunchAgent 承担相同职责（`install-all-checkin-macos.sh` 注册在 `~/Library/LaunchAgents/`）：
+
+| Label | 用途 | 触发 | 内容 |
+|---|---|---|---|
+| `com.idecheckin.all` | WorkBuddy + Trae CN 统一签到 | 10:20 主跑，12:20 / 14:20，15:00 / 20:30 兜底 | `run_all_checkin.py`，WorkBuddy 在 `silent-poll` 里跑 |
+| `com.idecheckin.streakwarmup`（可选） | 连签保活 | 10:00，失败当日 18:00 重试 | `streak_warmup.py`；默认不装，需 `--with-streak` |
+
+macOS 默认不安装连签保活：桌面端在运行时，无头 CLI 会话与桌面端共用登录态，5.13.2 上曾观察到首次测试触发客户端刷新登录态失败，桌面端 `login-expired` 被登出；重新登录后复测两轮会话未再复现。为稳妥默认不装，需要时 `bash scripts/install-all-checkin-macos.sh --with-streak` 启用。
 
 上游 `install-windows.ps1` 还会注册两个只跑 WorkBuddy 的任务：`WorkBuddyAutoSignin`（00:05）与 `WorkBuddyGrowthPoll`（01/05/09/13/17/21 点）。本仓库不收录该脚本，默认部署也不注册这两个任务，WorkBuddy 签到由 `AllAutoCheckin` 承担。两者同时存在会在同一时点重复触发，`-MultipleInstances IgnoreNew` 只能挡住同名任务自身的并发。需要整点高频轮询时，用上游脚本注册，或参照 `AllAutoCheckin` 的时点自建任务。
 
@@ -75,7 +88,8 @@ Get-Content scripts\.pending_manual.json -Raw | ConvertFrom-Json | Select-Object
 保活脚本因此用无头 CLI 造一次真实会话：
 
 ```
-桌面端凭据（CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info）
+桌面端凭据（Windows: CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info；
+            macOS: ~/.workbuddy/auth/workbuddy-desktop.info）
     ↓ 解出 accessToken（复用 signin.py 的解密逻辑）
 CODEBUDDY_AUTH_TOKEN=<token> node <客户端>\resources\app.asar.unpacked\cli\bin\codebuddy
     -p "回复ok" --tools "" --port <随机>
@@ -92,14 +106,30 @@ probe_streak.py --days 复核天数是否增长 → 写 .streak_state.json
 5. 跑 CLI 会话，随后每 30 秒复探、最多 3 次；天数大于基线即成功
 6. 没涨就再跑一轮；两轮仍没涨退出码 3，说明这条机制不再成立
 
-退出码：`0` 已记账或今天已记过账，`2` 无可用凭证，`3` 会话跑了但天数没涨，`4` CLI 找不到或执行失败。全程不触碰桌面客户端进程，不抢占焦点或窗口。
+退出码：`0` 已记账或今天已记过账，`2` 无可用凭证，`3` 会话跑了但天数没涨，`4` CLI 找不到或执行失败。脚本本身不触碰桌面客户端进程，不抢占焦点或窗口；但无头会话与桌面端共用登录态，macOS 上存在触发桌面端刷新登录态失败并被登出的风险（见上文 macOS 注意事项）。
 
 ```powershell
 python scripts\streak_warmup.py --dry-run   # 只打印将要执行什么
 python scripts\streak_warmup.py             # 真跑一次会话
 ```
 
-手动注册：
+macOS：
+
+```bash
+# 启用定时保活（默认不安装）
+bash scripts/install-all-checkin-macos.sh --with-streak
+
+# 前台试跑 / 只打印将执行什么
+python3 scripts/streak_warmup.py --dry-run
+python3 scripts/streak_warmup.py
+
+# 立即触发已安装的 launchd 任务
+launchctl kickstart gui/$(id -u)/com.idecheckin.streakwarmup
+```
+
+注意：同一天连签只计 1 次；若当天桌面端已经产生过会话，基线已经是今日的数值，无头会话后读数不会上涨，脚本会返回退出码 3（`no-growth`），这不代表机制失效，次日首次会话才能验证 +1。
+
+手动注册（仅 Windows）：
 
 ```powershell
 $action = New-ScheduledTaskAction -Execute '<pythonw>' -Argument '"<仓库路径>\scripts\streak_warmup.py"' -WorkingDirectory '<仓库路径>\scripts'
@@ -109,7 +139,7 @@ $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatt
 Register-ScheduledTask -TaskName 'WorkBuddyStreakWarmup' -Action $action -Trigger @($t1,$t2) -Settings $settings -Force
 ```
 
-CLI 定位规则（`scripts\streak_warmup.py` 内）：`WORKBUDDY_CLI` 优先，其次是 `WORKBUDDY_HOME`、`D:\WorkBuddy`、`C:\Program Files\WorkBuddy`、`%LOCALAPPDATA%\Programs\WorkBuddy` 下的 `resources\app.asar.unpacked\cli\bin\codebuddy`。与运行时同理，每个安装目录先按版本号从高到低查 `versions\<版本>\`，再查目录本身。node 取 `~/.workbuddy/binaries/node/versions/*/node.exe` 中最新的一个，没有再退回 PATH。
+CLI 定位规则（`scripts\streak_warmup.py` 内）：`WORKBUDDY_CLI` 优先，其次是 `WORKBUDDY_HOME`、`D:\WorkBuddy`、`C:\Program Files\WorkBuddy`、`%LOCALAPPDATA%\Programs\WorkBuddy` 下的 `resources\app.asar.unpacked\cli\bin\codebuddy`。与运行时同理，每个安装目录先按版本号从高到低查 `versions\<版本>\`，再查目录本身。node 取 `~/.workbuddy/binaries/node/versions/*/node.exe` 中最新的一个，没有再退回 PATH。macOS 下 CLI 固定查 `/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy`（及 `~/Applications`），node 查 `~/.workbuddy/binaries/node/versions/*/bin/node` 与 `platforms/*/versions/*/bin/node`，再退回 PATH。
 
 bundle 变体按发行版实际产物选择：存在 `dist\codebuddy-headless.js` 或 `dist\codebuddy.js` 时用入口的默认分派；只有 `dist\codebuddy-lite-wb.mjs` 时（约 2026-10 起的精简包）必须设 `CODEBUDDY_FORCE_LITE_WB_BUNDLE=1`，否则 `bin\codebuddy` 带 `-p` 会分派到 headless 产物并报 `Cannot find module '../dist/codebuddy'`。
 
@@ -128,6 +158,8 @@ bundle 变体按发行版实际产物选择：存在 `dist\codebuddy-headless.js
 其中一步:  <pythonw.exe 绝对路径>  "scripts\signin.py" silent-poll
 保活任务:  <pythonw.exe 绝对路径>  "scripts\streak_warmup.py"
 ```
+
+macOS 由 `install-all-checkin-macos.sh` 把 `PYTHON_BIN`（默认 PATH 中的 `python3`）与 node 目录写进 plist 的 `ProgramArguments` / `EnvironmentVariables`，不依赖交互 shell 的环境。
 
 ## 查看与排障
 
@@ -154,6 +186,19 @@ python scripts\probe_streak.py --days
 python scripts\signin.py doctor
 ```
 
+macOS 对应命令：
+
+```bash
+python3 scripts/signin.py doctor
+python3 scripts/signin.py status
+python3 scripts/probe_streak.py --days
+python3 scripts/streak_warmup.py --dry-run
+launchctl kickstart gui/$(id -u)/com.idecheckin.all
+# 仅当安装了 --with-streak 时：
+launchctl kickstart gui/$(id -u)/com.idecheckin.streakwarmup
+tail -n 5 scripts/all_checkin.log scripts/signin.log
+```
+
 日志每行一条 JSON，关键字段：`result`（CLAIMED 签到成功 / ALREADY 已签过）、`streak_days` 签到连签天数、`total_credits` 累计积分、`growth_result`（GROWTH 成长中心跑完）、`trigger: "poll"` 表示轮询触发。`streak_warmup.log` 是纯文本时间线，记录基线、会话耗时与复探读数；`.streak_state.json` 用 `date` / `days` / `result` / `ok` 四个字段标记当天是否达标。
 
 | 现象 | 原因与处理 |
@@ -165,6 +210,8 @@ python scripts\signin.py doctor
 | 客户端升级后签到失败 | 先跑 `doctor` 看 `runtime` 与 `credential_format` 是否仍被识别；升级不改凭据路径，失败多为登录态失效 |
 | `AUTH_ERROR` + `reason=HELPER_PROTOCOL` | 凭据助手拿不到 JSON：多半是把根目录启动器当成了 runtime（`doctor` 的 `runtime` 若指向 `<安装目录>\WorkBuddy.exe` 即是）。新版主体在 `versions\<版本>\WorkBuddy-app.exe`，脚本会自动选取；仍需手工干预时用 `WORKBUDDY_EXE` 指向该文件 |
 | 保活日志报 `Cannot find module '../dist/codebuddy'` | 新版只剩 lite 产物，须设 `CODEBUDDY_FORCE_LITE_WB_BUNDLE=1`（脚本已自动判断） |
+| macOS 成长中心返回 403 `no active buddy` | 账号尚未在客户端创建 Buddy，属业务状态（非鉴权失败），脚本按业务失败记录并继续任务/补登等模块；创建 Buddy 后恢复 |
+| macOS `AUTH_REJECTED`（HTTP 401） | 确认读的是 `~/.workbuddy/auth/workbuddy-desktop.info`；若客户端升级后尚未登录，先登录桌面端，再跑 `python3 scripts/signin.py doctor` |
 
 ## 相关文件
 
@@ -173,7 +220,8 @@ python scripts\signin.py doctor
 | `scripts\signin.py` | 主脚本（签到 + 成长中心），收录自上游 |
 | `scripts\streak_warmup.py` | 连签保活：读 accessToken → 跑无头 CLI 会话 → 探针复核 → 记录状态 |
 | `scripts\probe_streak.py` | 只读探针，查 `/v2/activity/growth/streak`；`--days` 输出供脚本解析 |
-| `scripts\run_all_checkin.py` | 统一主控 |
+| `scripts\run_all_checkin.py` | 统一主控（macOS 自动跳过 Qoder） |
+| `scripts\install-all-checkin-macos.sh` | macOS launchd 安装/卸载脚本 |
 | `scripts\.streak_state.json` | 运行状态（本地生成，不入库） |
 | `scripts\.pending_manual.json` | 待人工任务快照（本地生成，不入库） |
 | `scripts\signin.log` / `scripts\streak_warmup.log` | 签到明细 / 保活时间线（前者汇入 `all_checkin.log`） |
@@ -187,4 +235,10 @@ Unregister-ScheduledTask -TaskName "WorkBuddyStreakWarmup" -Confirm:$false
 # 仅临时停用
 Disable-ScheduledTask -TaskName "AllAutoCheckin"
 Disable-ScheduledTask -TaskName "WorkBuddyStreakWarmup"
+```
+
+macOS：
+
+```bash
+bash scripts/install-all-checkin-macos.sh --uninstall
 ```

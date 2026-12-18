@@ -1,5 +1,26 @@
 # Changelog
 
+## 2026-12-18
+
+### Added
+
+- macOS 支持（WorkBuddy + Trae CN，Qoder 仍仅 Windows）：`scripts/install-all-checkin-macos.sh` 注册 `com.idecheckin.all`（10:20 主跑，12:20 / 14:20 / 15:00 / 20:30 兜底）launchd LaunchAgent，支持 `--uninstall`；连签保活 `com.idecheckin.streakwarmup`（10:00 / 18:00）为可选 `--with-streak`，因为 macOS 下无头 CLI 会话可能触发客户端刷新登录态导致桌面端被登出，默认不安装
+- `trae_auth.mjs` 按平台选择 `storage.json` 路径：macOS 为 `~/Library/Application Support/Trae CN/User/globalStorage/storage.json`
+- `trae_keepalive.mjs` 支持 macOS 客户端路径（`Trae CN.app/Contents/MacOS/Electron`）与 `pgrep` 运行检测
+- `streak_warmup.py` 支持 macOS 的 WorkBuddy CLI 与内置 node 路径（`Contents/Resources/app.asar.unpacked`、`bin/node`）
+- `run_all_checkin.py` 适配非 Windows：无 `creationflags`、从 PATH/Homebrew 找 node、macOS 跳过 Qoder
+
+### Fixed
+
+- macOS WorkBuddy 5.13.1 起把凭据迁到 `~/.workbuddy/auth/workbuddy-desktop.info`，旧位置 `~/Library/Application Support/CodeBuddyExtension/...` 残留过期文件；`signin.py` 改为优先读新位置，避免 `AUTH_REJECTED`（HTTP 401）
+- 成长中心派 Buddy 返回 403 `no active buddy` 是账号业务状态，不再被当成鉴权失败中止整轮；按业务失败记录后继续任务领奖等其余模块
+
+### Notes
+
+- macOS 连签保活通过 `--with-streak` 可选安装；5.13.2 首次测试曾触发桌面端登录态刷新失败被登出，重新登录后两轮无头会话未再复现
+- 同一天连签只计 1 次，当天桌面端已有会话时保活脚本会返回退出码 3（`no-growth`），不代表机制失效
+- CI 增加 `bash -n scripts/install-all-checkin-macos.sh` 语法检查；文档补充 macOS 安装、任务、日志、安全与排障说明
+
 ## 2026-11-30
 
 ### Fixed

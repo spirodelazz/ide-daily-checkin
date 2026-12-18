@@ -20,6 +20,9 @@ const sha512 = (u8) => new Uint8Array(crypto.createHash('sha512').update(u8).dig
 export const AUTH_KEY = 'iCubeAuthInfo://icube.cloudide';
 
 export function storagePath() {
+  if (process.platform === 'darwin') {
+    return path.join(os.homedir(), 'Library', 'Application Support', 'Trae CN', 'User', 'globalStorage', 'storage.json');
+  }
   return path.join(os.homedir(), 'AppData', 'Roaming', 'Trae CN', 'User', 'globalStorage', 'storage.json');
 }
 

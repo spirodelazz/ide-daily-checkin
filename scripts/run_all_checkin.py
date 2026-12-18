@@ -47,6 +47,15 @@ def clean_env():
 
 
 def find_node():
+    if os.name != "nt":
+        from shutil import which
+        hit = which("node")
+        if hit:
+            return hit
+        for c in ("/opt/homebrew/bin/node", "/usr/local/bin/node"):
+            if os.path.isfile(c):
+                return c
+        return "node"
     cands = [
         r"C:\Program Files\nodejs\node.exe",
         os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "nodejs", "node.exe"),
@@ -66,10 +75,10 @@ def run_step(name, cmd, timeout, env=None, code_map=None):
     """
     codes = code_map or {0: "ok", 2: "ok", 3: "login_required"}
     t0 = time.time()
+    extra = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                           cwd=HERE, env=env or os.environ,
-                           creationflags=CREATE_NO_WINDOW)
+                           cwd=HERE, env=env or os.environ, **extra)
         dt = int(time.time() - t0)
         tail = (p.stdout or "").strip().splitlines()
         tail = [l for l in tail if l.strip()][-2:]
@@ -171,11 +180,14 @@ def main():
         {"name": "TraeToken", "cmd": [node, os.path.join(HERE, "trae_keepalive.mjs"), "--timeout", "90"],
          "timeout": 150, "env": clean_env(), "codes": {0: "ok", 2: "login_required"}},
         {"name": "WorkBuddy", "cmd": [py, os.path.join(HERE, "signin.py"), "silent-poll"], "timeout": 420, "env": None},
-        {"name": "Qoder", "cmd": [py, os.path.join(HERE, "qoder_checkin.py"), "silent"], "timeout": 120, "env": None},
+    ]
+    if sys.platform != "darwin":
+        # Qoder 凭据提取依赖 Windows DPAPI，macOS 不参与
+        steps.append({"name": "Qoder", "cmd": [py, os.path.join(HERE, "qoder_checkin.py"), "silent"], "timeout": 120, "env": None})
+    steps.append(
         # TraeCN 服务端繁忙时有退避重试（最长约 90s + 请求耗时），放宽超时
         {"name": "TraeCN", "cmd": [node, os.path.join(HERE, "trae_checkin_api.mjs"), "--trigger", "schedule"],
-         "timeout": 300, "env": clean_env()},
-    ]
+         "timeout": 300, "env": clean_env()})
 
     print("=" * 56)
     print("  🤖 统一每日签到  %s" % bj())

@@ -4,7 +4,7 @@
 
 ## 原理
 
-1. **凭据**：Trae 把登录态加密存在 `%APPDATA%\Trae CN\User\globalStorage\storage.json` 的 `iCubeAuthInfo://icube.cloudide` 键下。信封格式见 `byteCrypto.js`：
+1. **凭据**：Trae 把登录态加密存在 `storage.json` 的 `iCubeAuthInfo://icube.cloudide` 键下。Windows 路径为 `%APPDATA%\Trae CN\User\globalStorage\storage.json`，macOS 为 `~/Library/Application Support/Trae CN/User/globalStorage/storage.json`（`trae_auth.mjs` 按平台自动选择）。信封格式见 `byteCrypto.js`：
 
    ```
    6 字节魔数头（74 63 05 10 00 00）
@@ -21,7 +21,7 @@
    - 鉴权头：`Authorization: Cloud-IDE-JWT <token>` 与 `x-device-id`
    - token 是 JWT，有效期固定 14 天。host 与 token 都从解密后的 JSON 取，不硬编码
 
-3. **token 续期**：客户端只在 token 剩 ≤300 秒或已过期时才用 refreshToken（约 6 个月有效）换新 token 并重新加密落盘。「偶尔打开一次 Trae」因此几乎无效，打开得太早客户端认为不必刷新。`trae_keepalive.mjs` 负责兜底：剩余不足 3 天时拉起一次 Trae 让客户端续期，复核 `expiredAt` 变新后退出；客户端已在运行时直接跳过，它会在临期时自己刷新。
+3. **token 续期**：客户端只在 token 剩 ≤300 秒或已过期时才用 refreshToken（约 6 个月有效）换新 token 并重新加密落盘。「偶尔打开一次 Trae」因此几乎无效，打开得太早客户端认为不必刷新。`trae_keepalive.mjs` 负责兜底：剩余不足 3 天时拉起一次 Trae 让客户端续期，复核 `expiredAt` 变新后退出；客户端已在运行时直接跳过，它会在临期时自己刷新。macOS 下客户端在 `/Applications/Trae CN.app/Contents/MacOS/Electron`（或 `TRAE_EXE` 指定），运行检测用 `pgrep -f "Trae CN.app/Contents/MacOS/Electron"`。
 
 ## 为什么不用 CDP
 
@@ -49,6 +49,8 @@
 
 node 是控制台程序，计划任务直接跑会闪黑窗，所以用 wscript 包装：以隐藏窗口执行并把退出码传回。日志有 `trae_checkin.log` 与 `trae_keepalive.log`，都是 JSON Lines，不含敏感信息。
 
+macOS 不注册单系统任务，Trae 的两步都在 `com.idecheckin.all`（`install-all-checkin-macos.sh`）里，与 Windows 统一任务一致。该 label 由 launchd 按本地时间在 10:20 / 12:20 / 14:20 / 15:00 / 20:30 触发。
+
 ## 结果语义
 
 - status 返回的 `did_checked_in` 不可靠，领取成功后仍为 `false`。脚本因此用本地日志做当日去重：当天已有 CLAIMED 或 ALREADY 记录就直接跳过 claim。
@@ -62,11 +64,12 @@ node 是控制台程序，计划任务直接跑会闪黑窗，所以用 wscript 
 
 | 文件 | 说明 |
 |---|---|
-| `trae_auth.mjs` | 凭据读取共用模块（信封解密 / `storage.json` / 设备号 / 剩余天数） |
+| `trae_auth.mjs` | 凭据读取共用模块（信封解密 / `storage.json` / 设备号 / 剩余天数，按平台选路径） |
 | `trae_checkin_api.mjs` | 签到主脚本（零依赖，Node ≥ 22） |
-| `trae_keepalive.mjs` | 登录态续期（临期拉起客户端并复核；`--status` 只看剩余天数） |
-| `trae_hidden.vbs` | wscript 隐藏包装，透传退出码 |
-| `install-trae-windows.ps1` | 单系统计划任务安装脚本（可重复运行） |
+| `trae_keepalive.mjs` | 登录态续期（临期拉起客户端并复核；Windows/macOS 双平台；`--status` 只看剩余天数） |
+| `trae_hidden.vbs` | wscript 隐藏包装，透传退出码（仅 Windows） |
+| `install-trae-windows.ps1` | 单系统计划任务安装脚本（可重复运行，仅 Windows） |
+| `install-all-checkin-macos.sh` | macOS launchd 安装脚本（统一任务，含 Trae 两步） |
 
 ## 维护
 
@@ -75,6 +78,14 @@ node scripts\trae_checkin_api.mjs           # 前台试跑，改代码后必做
 node scripts\trae_keepalive.mjs --status    # 凭据还剩几天
 node scripts\trae_keepalive.mjs             # 手动续期（--dry-run 只看会不会拉起客户端）
 Start-ScheduledTask -TaskName 'TraeAutoSignin'
+```
+
+macOS：
+
+```bash
+node scripts/trae_checkin_api.mjs --trigger manual
+node scripts/trae_keepalive.mjs --status
+launchctl kickstart gui/$(id -u)/com.idecheckin.all
 ```
 
 ## 已知问题
@@ -86,3 +97,4 @@ Start-ScheduledTask -TaskName 'TraeAutoSignin'
 5. **任务 XML 存 UTC**：16:20 对应北京 00:20，04:00 对应北京 12:00。
 6. **加密方案可能变**：Trae 更新若更换魔数头或接口路径，脚本会明确报「信封魔数不匹配」，需要重新逆向。
 7. **9074 连续出现**：先排查设备号是否有效（见第 2 条），不要当成服务端拥堵。
+8. **macOS 路径**：凭据在 `~/Library/Application Support/Trae CN/User/globalStorage/storage.json`；信封格式与 Windows 相同，无需改动解密逻辑。若客户端被改名或移到 `~/Applications`，可设置 `TRAE_EXE` 指向实际可执行文件。

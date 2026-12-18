@@ -38,6 +38,9 @@ jobs:
         run: |
           python -m py_compile scripts/run_all_checkin.py scripts/qoder_checkin.py scripts/qoder_extract.py scripts/signin.py scripts/streak_warmup.py
           echo "All Python scripts compiled OK"
+      - name: Bash syntax check (macOS installer)
+        if: runner.os == 'Linux'
+        run: bash -n scripts/install-all-checkin-macos.sh
 
   node:
     name: Node syntax (${{ matrix.os }})

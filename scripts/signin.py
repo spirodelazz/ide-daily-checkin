@@ -670,10 +670,12 @@ def find_auth_file():
     xdg_data = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
     candidates = [
         os.path.join(local, AUTH_BASENAME),                                  # Windows 桌面端
-        os.path.join(home, "Library", "Application Support", AUTH_BASENAME),  # macOS 桌面端
+        # macOS 5.13.1 起桌面端把凭据迁到 ~/.workbuddy/auth（旁边有 .migrated 标记），
+        # 旧位置残留的是过期文件，先读新位置；旧位置留作降级兜底
+        os.path.join(home, ".workbuddy", "auth", "workbuddy-desktop.info"),
+        os.path.join(home, "Library", "Application Support", AUTH_BASENAME),  # macOS 桌面端（旧位置）
         os.path.join(xdg_data, CLI_AUTH_BASENAME),                           # Linux CodeBuddy CLI
         os.path.join(home, ".config", AUTH_BASENAME),                        # Linux（旧猜测，保留）
-        os.path.join(home, ".workbuddy", "auth", "workbuddy-desktop.info"),  # 兜底
     ]
     for c in candidates:
         if os.path.exists(c):
@@ -1187,18 +1189,26 @@ def run_growth(headers, endpoint):
                 loc = locs[0]
                 dcode, dbody = post(base + "/buddy/travel/depart", headers,
                                     {"location_id": loc.get("id")})
-                if _check_auth(dcode):
-                    return 1, _auth_failure(dcode)
-                if 200 <= dcode < 300:
-                    loc_name = (dig(dbody, "location") or {}).get("name", "?")
-                    dur = dig(dbody, "duration_hours") or (dig(dbody, "location") or {}).get("duration_hours", "?")
-                    parts.append("派 Buddy 去%s（%s 小时后回）" % (loc_name, dur))
-                    successes += 1
-                else:
-                    msg = dig(dbody, "msg") or ""
-                    parts.append("派 Buddy 失败：%s" % (msg or "HTTP %s" % dcode))
+                # 403 "no active buddy" 是账号尚未创建 Buddy 的业务状态，不是鉴权失败；
+                # 按业务失败记录并继续其余成长模块（与「连登天数不足」同理）
+                dmsg = str(dig(dbody, "msg") or "") if isinstance(dbody, dict) else ""
+                if dcode == 403 and "buddy" in dmsg.lower():
+                    parts.append("派 Buddy 失败：%s" % dmsg)
                     failures += 1
                     hard_failures += _is_hard_failure(dcode)
+                else:
+                    if _check_auth(dcode):
+                        return 1, _auth_failure(dcode)
+                    if 200 <= dcode < 300:
+                        loc_name = (dig(dbody, "location") or {}).get("name", "?")
+                        dur = dig(dbody, "duration_hours") or (dig(dbody, "location") or {}).get("duration_hours", "?")
+                        parts.append("派 Buddy 去%s（%s 小时后回）" % (loc_name, dur))
+                        successes += 1
+                    else:
+                        msg = dig(dbody, "msg") or ""
+                        parts.append("派 Buddy 失败：%s" % (msg or "HTTP %s" % dcode))
+                        failures += 1
+                        hard_failures += _is_hard_failure(dcode)
         elif travel == "traveling":
             loc_name = (dig(sbody, "location") or {}).get("name", "?")
             # arrive_at / server_now 是服务端时间戳，比本地时钟可靠

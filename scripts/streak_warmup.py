@@ -115,8 +115,17 @@ def probe_days():
 
 def find_node():
     home = os.path.expanduser("~")
-    pat = os.path.join(home, ".workbuddy", "binaries", "node", "versions", "*", "node.exe")
-    cands = sorted(glob.glob(pat))
+    if os.name == "nt":
+        pats = [os.path.join(home, ".workbuddy", "binaries", "node", "versions", "*", "node.exe")]
+    else:
+        pats = [
+            os.path.join(home, ".workbuddy", "binaries", "node", "versions", "*", "bin", "node"),
+            os.path.join(home, ".workbuddy", "binaries", "node", "platforms", "*", "versions", "*", "bin", "node"),
+        ]
+    cands = []
+    for pat in pats:
+        cands.extend(glob.glob(pat))
+    cands = sorted(set(cands))
     if cands:
         exe = cands[-1]
         # versions 目录下同时存在 "22.22.2-6" 与 "current"，current 是链接，优先真实版本目录
@@ -138,6 +147,13 @@ def find_cli():
     if override and os.path.exists(override):
         return override
     home = os.path.expanduser("~")
+    if sys.platform == "darwin":
+        for app in ("/Applications/WorkBuddy.app", os.path.join(home, "Applications", "WorkBuddy.app")):
+            resources = os.path.join(app, "Contents", "Resources")
+            for base in [resources] + signin.versioned_install_dirs(resources):
+                cand = os.path.join(base, "app.asar.unpacked", "cli", "bin", "codebuddy")
+                if os.path.exists(cand):
+                    return cand
     local = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
     roots = [
         os.environ.get("WORKBUDDY_HOME") or "",
