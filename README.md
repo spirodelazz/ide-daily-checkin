@@ -29,10 +29,10 @@
 
 ## 环境要求
 
-- Windows 10 / 11 或 macOS
+- Windows 10 / 11 或 macOS 12+
 - Python 3.9+，无第三方依赖（Windows 计划任务用 `pythonw.exe` 静默运行，macOS 用 `python3`）
-- Node.js ≥ 22，可选，仅 Trae 签到需要
-- 各客户端登录一次
+- Node.js ≥ 22，可选，仅 Trae 签到需要（macOS 可用 `brew install node` 安装）
+- 各客户端登录一次；macOS 仅需 WorkBuddy 与 Trae CN（Qoder 不参与）
 
 ## 快速开始
 
@@ -68,7 +68,7 @@ bash scripts/install-all-checkin-macos.sh
 tail -n 5 scripts/all_checkin.log
 ```
 
-macOS 卸载：`bash scripts/install-all-checkin-macos.sh --uninstall`。连签保活默认不安装：macOS 上无头 CLI 会话与桌面端共用登录态，曾观察到触发桌面端刷新登录态并被登出，重新登录后复测未再复现；确认无影响后可用 `--with-streak` 启用。
+macOS 卸载：`bash scripts/install-all-checkin-macos.sh --uninstall`。连签保活默认不安装：macOS 上无头 CLI 会话与桌面端共用登录态，曾观察到触发桌面端刷新登录态并被登出，重新登录后复测未再复现；确认无影响后可用 `--with-streak` 启用。完整步骤与排障见 [macOS 安装与使用](#macos-安装与使用)。
 
 WorkBuddy 与 Trae 没有提取步骤，脚本每次运行自动读取客户端凭据。
 
@@ -87,12 +87,111 @@ powershell -ExecutionPolicy Bypass -File scripts\install-trae-windows.ps1
 
 WorkBuddy 的单系统任务（`WorkBuddyAutoSignin`、`WorkBuddyGrowthPoll`）由上游仓库的 `install-windows.ps1` 注册，本仓库不收录该脚本，默认部署也不注册它们。要单独开启整点高频轮询，见 [docs/workbuddy.md](docs/workbuddy.md)。
 
+## macOS 安装与使用
+
+macOS 通过 launchd LaunchAgent 定时运行，不需要管理员权限，也不依赖终端保持打开。仅支持 WorkBuddy 与 Trae CN（Qoder 仅 Windows）。
+
+### 1. 准备
+
+1. 安装并登录 WorkBuddy 与 Trae CN 桌面端（至少打开登录一次）。
+2. 确认依赖可用：
+
+   ```bash
+   python3 -V    # 需 3.9+
+   node -v       # 需 22+，仅 Trae 签到需要
+   ```
+
+   没有 Node.js 时可用 Homebrew 安装：`brew install node`。
+3. 确认客户端已生成凭据（路径随客户端版本可能变化）：
+
+   ```bash
+   ls -l "$HOME/.workbuddy/auth/workbuddy-desktop.info" \
+         "$HOME/Library/Application Support/Trae CN/User/globalStorage/storage.json"
+   ```
+
+   WorkBuddy 5.13.1 之前的旧位置 `~/Library/Application Support/CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info` 仍兼容。
+
+### 2. 安装任务
+
+在仓库根目录执行：
+
+```bash
+# 统一签到（WorkBuddy + Trae CN）
+bash scripts/install-all-checkin-macos.sh
+
+# 可选：同时启用连签保活（10:00 / 18:00）
+bash scripts/install-all-checkin-macos.sh --with-streak
+```
+
+脚本会：
+
+- 在 `~/Library/LaunchAgents/` 生成 `com.idecheckin.all.plist`（启用连签保活时同时生成 `com.idecheckin.streakwarmup.plist`）
+- 通过 `launchctl bootstrap` 加载并启用任务
+- 可重复运行；不带 `--with-streak` 重装时会移除已有的连签保活任务
+
+固定时点（本地时间）：
+
+| 任务（Label） | 时点 | 内容 |
+|---|---|---|
+| `com.idecheckin.all` | 10:20 主跑，12:20 / 14:20 / 15:00 / 20:30 兜底 | Trae token 续期 → WorkBuddy 签到与成长中心 → Trae 签到 |
+| `com.idecheckin.streakwarmup`（可选） | 10:00、18:00 | WorkBuddy 成长中心连签保活（无头 CLI 会话 + 复核） |
+
+如果 `python3` / `node` 不在 PATH，或想固定版本，可在安装时显式指定：
+
+```bash
+PYTHON_BIN=/opt/homebrew/bin/python3 NODE_BIN=/opt/homebrew/bin/node \
+  bash scripts/install-all-checkin-macos.sh --with-streak
+```
+
+### 3. 验证安装
+
+```bash
+# 任务是否已加载
+launchctl list | grep idecheckin
+
+# 离线体检与 Trae 凭据剩余天数
+python3 scripts/signin.py doctor
+node scripts/trae_keepalive.mjs --status
+
+# 立即跑一次统一签到并查看汇总
+launchctl kickstart gui/$(id -u)/com.idecheckin.all
+sleep 15
+tail -n 5 scripts/all_checkin.log
+```
+
+`all_checkin.log` 最后一行 `summary` 应为 `{"ok": 3, "login_required": 0, "failed": 0}`（macOS 没有 Qoder 步骤，共 3 步：Trae 续期、WorkBuddy、Trae 签到）。
+
+### 4. 常用命令
+
+| 操作 | 命令 |
+|---|---|
+| 立即跑统一签到 | `launchctl kickstart gui/$(id -u)/com.idecheckin.all` |
+| 立即跑连签保活（需已启用） | `launchctl kickstart gui/$(id -u)/com.idecheckin.streakwarmup` |
+| 查看任务状态 | `launchctl list \| grep idecheckin` |
+| 看汇总日志 | `tail -n 5 scripts/all_checkin.log` |
+| 看 WorkBuddy 明细 | `tail -n 5 scripts/signin.log` |
+| 看 Trae 明细 / 续期 | `tail -n 5 scripts/trae_checkin.log scripts/trae_keepalive.log` |
+| 看 launchd 包装日志 | `tail -n 20 scripts/launchd-all.out.log scripts/launchd-all.err.log` |
+| 临时停用统一签到 | `launchctl bootout gui/$(id -u)/com.idecheckin.all` |
+| 重新启用 | `bash scripts/install-all-checkin-macos.sh` |
+| 卸载全部任务 | `bash scripts/install-all-checkin-macos.sh --uninstall` |
+
+### 5. macOS 注意事项
+
+- 无需保持终端打开；合盖睡眠期间不会运行，唤醒后 launchd 会补触错过的时点一次。
+- Trae token 剩余不足 3 天时，续期步骤会拉起 `/Applications/Trae CN.app`，续期完成后可关闭窗口；客户端已在运行时会直接跳过。
+- 连签保活默认不安装：无头 CLI 会话与桌面端共用登录态，5.13.2 首次测试曾触发桌面端刷新登录态失败被登出，重新登录后两轮复测未再复现。启用后若桌面端提示登录失效，重新登录即可，必要时重装（不带 `--with-streak`）或 `--uninstall` 停用。
+- 同一天连签只计 1 次；若当天桌面端已经产生过会话，保活脚本复探不会增长并返回退出码 3（`no-growth`），属于正常现象，次日首次运行才能验证 +1。
+- WorkBuddy 需要保持客户端已安装（GUI 不必常驻）；凭据由客户端运行时解密，不落盘明文。
+- 凭据路径与客户端升级相关：macOS 下 WorkBuddy 优先读 `~/.workbuddy/auth/workbuddy-desktop.info`，Trae 读 `~/Library/Application Support/Trae CN/User/globalStorage/storage.json`。
+
 ## 使用
 
 | 操作 | Windows | macOS |
 |---|---|---|
 | 立即跑一次 | `Start-ScheduledTask -TaskName 'AllAutoCheckin'` | `launchctl kickstart gui/$(id -u)/com.idecheckin.all` |
 | 前台看输出 | `python scripts\run_all_checkin.py` | `python3 scripts/run_all_checkin.py` |
+| WorkBuddy 凭据体检 | `python scripts\signin.py doctor` | `python3 scripts/signin.py doctor` |
 | 查 WorkBuddy 状态 | `python scripts\signin.py status` | `python3 scripts/signin.py status` |
 | 查连签天数 | `python scripts\probe_streak.py`（加 `--days` 只输出天数） | `python3 scripts/probe_streak.py --days` |
 | 看待人工任务 | `Get-Content scripts\all_checkin.log -Tail 1 \| ConvertFrom-Json \| Select-Object -ExpandProperty pending_manual` | `tail -n 1 scripts/all_checkin.log` |
@@ -167,7 +266,10 @@ ide-daily-checkin/
 | WorkBuddy `AUTH_*` 或断签 | 桌面端重新登录，再跑 `python scripts\signin.py doctor`（macOS 用 `python3`） |
 | WorkBuddy 凌晨显示「今日未签到」 | 正常，签到在主跑 10:20，零点不跑 |
 | WorkBuddy 成长中心报 403 `no active buddy` | 账号尚未在客户端创建 Buddy，属业务状态，签到与任务领奖不受影响；在客户端成长中心创建 Buddy 后恢复 |
-| 开启 macOS 连签保活后桌面端提示登录失效 | 无头 CLI 会话与桌面端共用登录态，偶尔会触发桌面端刷新登录态失败；在桌面端重新登录即可，必要时先停用 `com.idecheckin.streakwarmup` |
+| 开启 macOS 连签保活后桌面端提示登录失效 | 无头 CLI 会话与桌面端共用登录态，偶尔会触发桌面端刷新登录态失败；在桌面端重新登录即可，必要时重新运行安装脚本（不带 `--with-streak`）或 `--uninstall` 停用 |
+| macOS `launchctl list \| grep idecheckin` 无输出 | 重新执行 `bash scripts/install-all-checkin-macos.sh`；检查 `~/Library/LaunchAgents/com.idecheckin.*.plist` 是否存在 |
+| macOS 任务执行时报找不到 python3/node | 用 `PYTHON_BIN=... NODE_BIN=... bash scripts/install-all-checkin-macos.sh` 重新安装，把绝对路径写入 plist |
+| macOS 找不到 WorkBuddy / Trae 凭据 | 确认对应客户端已登录；WorkBuddy 检查 `~/.workbuddy/auth/workbuddy-desktop.info`，Trae 检查 `~/Library/Application Support/Trae CN/User/globalStorage/storage.json` |
 | WorkBuddy 成长中心仍有未领取项 | 真人任务、能量不足、档位未解锁、抽奖次数为 0、旅行在途，都属预期。详见 [docs/workbuddy.md](docs/workbuddy.md#成长中心自动领哪些哪些领不到) |
 | 成长中心连签与签到连签对不上 | 两个独立计数，见 [docs/workbuddy.md](docs/workbuddy.md#两个连签不是同一个数) |
 | Trae `LOGIN_REQUIRED` | token 已过期，`node scripts\trae_keepalive.mjs` 可自动续期；仍失败则手动打开一次 Trae 确认登录态 |
