@@ -669,10 +669,10 @@ def find_auth_file():
     local = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
     xdg_data = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
     candidates = [
-        os.path.join(local, AUTH_BASENAME),                                  # Windows 桌面端
-        # macOS 5.13.1 起桌面端把凭据迁到 ~/.workbuddy/auth（旁边有 .migrated 标记），
-        # 旧位置残留的是过期文件，先读新位置；旧位置留作降级兜底
+        # WorkBuddy 5.13.1 起桌面端把凭据迁到 ~/.workbuddy/auth（Windows / macOS 相同），
+        # 旧位置残留的文件停止更新，优先读新位置，旧位置留作降级兜底
         os.path.join(home, ".workbuddy", "auth", "workbuddy-desktop.info"),
+        os.path.join(local, AUTH_BASENAME),                                  # Windows 桌面端（旧位置）
         os.path.join(home, "Library", "Application Support", AUTH_BASENAME),  # macOS 桌面端（旧位置）
         os.path.join(xdg_data, CLI_AUTH_BASENAME),                           # Linux CodeBuddy CLI
         os.path.join(home, ".config", AUTH_BASENAME),                        # Linux（旧猜测，保留）

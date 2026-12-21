@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-21
+
+### Fixed
+
+- WorkBuddy 5.13.1 起 Windows 桌面端同样把凭据迁到 `~/.workbuddy/auth/workbuddy-desktop.info`，旧位置 `%LOCALAPPDATA%\CodeBuddyExtension\...` 停止更新；`signin.py` 的 `find_auth_file()` 统一优先读新位置（Windows 与 macOS 一致），旧位置仅作兜底。此前读到旧位置残留凭据，12-18 会话失效后每轮 `AUTH_REJECTED`（HTTP 401）
+- Windows 连签保活 `WorkBuddyStreakWarmup` 改为默认不注册，与 macOS 一致：无头 CLI 会话与桌面端共用登录态，5.13.2 上会触发桌面端 `login-expired` 被登出；`install-all-checkin.ps1` 新增 `-WithStreak` 显式启用，不带开关重装会移除已有任务
+
+### Notes
+
+- 12-18 10:00 的连签保活首轮会话结束 1 秒后，`workbuddy-daemon` 写出 `logout-origin.json`（`session_expired` / `confirmed_expiry`），桌面端登录态失效；12-21 19:14 重新登录后修复脚本路径，补签成功 +100 积分、连签 80 天
+
 ## 2026-12-18
 
 ### Added

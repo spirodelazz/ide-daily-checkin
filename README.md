@@ -23,7 +23,7 @@
 | Qoder | 100 Credits | `qoder_extract.py` 一次性解密提取（DPAPI + AES-GCM） | 仅 Windows |
 | Trae CN | 200 积分 | 每次运行实时解密 `storage.json`，自包含信封无需客户端参与；token 不足 3 天时借客户端续期 | Windows / macOS |
 
-> macOS 下 WorkBuddy 凭据优先读 `~/.workbuddy/auth/workbuddy-desktop.info`（5.13.1 起迁移后的新位置），旧位置 `~/Library/Application Support/CodeBuddyExtension/...` 作兜底；Trae 凭据在 `~/Library/Application Support/Trae CN/User/globalStorage/storage.json`。
+> WorkBuddy 5.13.1 起桌面端把凭据迁到 `~/.workbuddy/auth/workbuddy-desktop.info`（Windows / macOS 相同），旧位置 `%LOCALAPPDATA%\CodeBuddyExtension\...`、`~/Library/Application Support/CodeBuddyExtension/...` 仅作兜底；Trae 凭据在 `~/Library/Application Support/Trae CN/User/globalStorage/storage.json`。
 
 三套的接口契约与踩坑记录见[文档](#文档)。
 
@@ -48,6 +48,9 @@ python scripts\qoder_extract.py
 # ② 注册统一计划任务（10:20 主跑，12:20 / 14:20 收旅行礼物，15:00 / 20:30 兜底）
 powershell -ExecutionPolicy Bypass -File scripts\install-all-checkin.ps1
 
+# 可选：同时启用连签保活（10:00 / 18:00；启用前请阅读 docs/workbuddy.md 的连签保活注意事项）
+# powershell -ExecutionPolicy Bypass -File scripts\install-all-checkin.ps1 -WithStreak
+
 # ③ 查看结果
 Get-Content scripts\all_checkin.log -Tail 5
 ```
@@ -68,11 +71,11 @@ bash scripts/install-all-checkin-macos.sh
 tail -n 5 scripts/all_checkin.log
 ```
 
-macOS 卸载：`bash scripts/install-all-checkin-macos.sh --uninstall`。连签保活默认不安装：macOS 上无头 CLI 会话与桌面端共用登录态，曾观察到触发桌面端刷新登录态并被登出，重新登录后复测未再复现；确认无影响后可用 `--with-streak` 启用。完整步骤与排障见 [macOS 安装与使用](#macos-安装与使用)。
+macOS 卸载：`bash scripts/install-all-checkin-macos.sh --uninstall`。连签保活默认不安装：无头 CLI 会话与桌面端共用登录态，5.13.2 上触发过桌面端刷新登录态失败被登出（Windows 与 macOS 均复现）；确认无影响后可用 `--with-streak` 启用。完整步骤与排障见 [macOS 安装与使用](#macos-安装与使用)。
 
 WorkBuddy 与 Trae 没有提取步骤，脚本每次运行自动读取客户端凭据。
 
-安装脚本默认先注销六个单系统任务，`-KeepExisting` 可保留已有任务。卸载：
+安装脚本默认先注销六个单系统任务，`-KeepExisting` 可保留已有任务。连签保活（`WorkBuddyStreakWarmup`）默认不安装：无头 CLI 会话与桌面端共用登录态，5.13.2 上曾触发桌面端 `login-expired` 被登出（macOS 与 Windows 均复现过）；不带 `-WithStreak` 重装会移除已有的 `WorkBuddyStreakWarmup`，需要时加 `-WithStreak` 启用（Windows 10:00 + 18:00，macOS 加 `--with-streak`）。卸载：
 
 ```powershell
 Unregister-ScheduledTask -TaskName "AllAutoCheckin" -Confirm:$false
@@ -180,7 +183,7 @@ tail -n 5 scripts/all_checkin.log
 
 - 无需保持终端打开；合盖睡眠期间不会运行，唤醒后 launchd 会补触错过的时点一次。
 - Trae token 剩余不足 3 天时，续期步骤会拉起 `/Applications/Trae CN.app`，续期完成后可关闭窗口；客户端已在运行时会直接跳过。
-- 连签保活默认不安装：无头 CLI 会话与桌面端共用登录态，5.13.2 首次测试曾触发桌面端刷新登录态失败被登出，重新登录后两轮复测未再复现。启用后若桌面端提示登录失效，重新登录即可，必要时重装（不带 `--with-streak`）或 `--uninstall` 停用。
+- 连签保活默认不安装：无头 CLI 会话与桌面端共用登录态，5.13.2 上触发过桌面端刷新登录态失败被登出（Windows 与 macOS 均复现）。启用后若桌面端提示登录失效，重新登录即可，必要时重装（不带 `--with-streak`）或 `--uninstall` 停用。
 - 同一天连签只计 1 次；若当天桌面端已经产生过会话，保活脚本复探不会增长并返回退出码 3（`no-growth`），属于正常现象，次日首次运行才能验证 +1。
 - WorkBuddy 需要保持客户端已安装（GUI 不必常驻）；凭据由客户端运行时解密，不落盘明文。
 - 凭据路径与客户端升级相关：macOS 下 WorkBuddy 优先读 `~/.workbuddy/auth/workbuddy-desktop.info`，Trae 读 `~/Library/Application Support/Trae CN/User/globalStorage/storage.json`。
@@ -199,7 +202,7 @@ tail -n 5 scripts/all_checkin.log
 | 查 Trae 凭据剩余天数 | `node scripts\trae_keepalive.mjs --status` | `node scripts/trae_keepalive.mjs --status` |
 | 手动续期 Trae | `node scripts\trae_keepalive.mjs`（加 `--dry-run` 只看会不会动手） | `node scripts/trae_keepalive.mjs` |
 | 连签保活试跑 | `python scripts\streak_warmup.py --dry-run` | `python3 scripts/streak_warmup.py --dry-run` |
-| 立即跑连签保活 | `Start-ScheduledTask -TaskName 'WorkBuddyStreakWarmup'` | `launchctl kickstart gui/$(id -u)/com.idecheckin.streakwarmup`（需先 `--with-streak`） |
+| 立即跑连签保活 | `Start-ScheduledTask -TaskName 'WorkBuddyStreakWarmup'`（需先 `-WithStreak`） | `launchctl kickstart gui/$(id -u)/com.idecheckin.streakwarmup`（需先 `--with-streak`） |
 | 查任务状态 | `Get-ScheduledTask -TaskName 'AllAutoCheckin'` | `launchctl list \| grep idecheckin` |
 
 ## 计划任务
@@ -209,9 +212,9 @@ tail -n 5 scripts/all_checkin.log
 | 任务名 | 触发（北京时间） | 内容 |
 |---|---|---|
 | `AllAutoCheckin` | 10:20 主跑，12:20 / 14:20 收旅行礼物，15:00 / 20:30 兜底 | 先做 Trae 凭据续期（临期才动手），再顺序跑三套签到，时限 20 分钟 |
-| `WorkBuddyStreakWarmup` | 10:00，失败当日 18:00 重试 | 连签保活：用无头 CLI 跑一次极简会话，再用探针复核天数是否增长，时限 10 分钟 |
+| `WorkBuddyStreakWarmup`（可选，`-WithStreak`） | 10:00，失败当日 18:00 重试 | 连签保活：用无头 CLI 跑一次极简会话，再用探针复核天数是否增长，时限 10 分钟；默认不装，无头 CLI 会话可能影响桌面端登录态 |
 
-两个任务都用 `pythonw.exe` 启动，不弹控制台。主跑时间定在 10:20，是因为 Qoder 额度在 10:00（UTC+8）刷新；12:20 与 14:20 两轮专收旅行礼物，Buddy 在主跑时派出后要 2~4 小时才到达。轮询用多个独立 Daily 触发器而非重复间隔，后者错过会永久跳过。任务在任务计划程序中默认隐藏，需要「查看 → 显示隐藏的任务」；任务 XML 里存的是 UTC 时间。
+两个任务都用 `pythonw.exe` 启动，不弹控制台；`WorkBuddyStreakWarmup` 默认不注册，`-WithStreak` 才创建。主跑时间定在 10:20，是因为 Qoder 额度在 10:00（UTC+8）刷新；12:20 与 14:20 两轮专收旅行礼物，Buddy 在主跑时派出后要 2~4 小时才到达。轮询用多个独立 Daily 触发器而非重复间隔，后者错过会永久跳过。任务在任务计划程序中默认隐藏，需要「查看 → 显示隐藏的任务」；任务 XML 里存的是 UTC 时间。
 
 ### macOS
 
@@ -266,7 +269,7 @@ ide-daily-checkin/
 | WorkBuddy `AUTH_*` 或断签 | 桌面端重新登录，再跑 `python scripts\signin.py doctor`（macOS 用 `python3`） |
 | WorkBuddy 凌晨显示「今日未签到」 | 正常，签到在主跑 10:20，零点不跑 |
 | WorkBuddy 成长中心报 403 `no active buddy` | 账号尚未在客户端创建 Buddy，属业务状态，签到与任务领奖不受影响；在客户端成长中心创建 Buddy 后恢复 |
-| 开启 macOS 连签保活后桌面端提示登录失效 | 无头 CLI 会话与桌面端共用登录态，偶尔会触发桌面端刷新登录态失败；在桌面端重新登录即可，必要时重新运行安装脚本（不带 `--with-streak`）或 `--uninstall` 停用 |
+| 连签保活后桌面端提示登录失效 | 无头 CLI 会话与桌面端共用登录态，5.13.2 上会触发客户端刷新登录态失败并被登出；在桌面端重新登录即可。连签保活默认不安装，需要时用 `-WithStreak`（Windows）或 `--with-streak`（macOS）启用，停用重装不带开关即可 |
 | macOS `launchctl list \| grep idecheckin` 无输出 | 重新执行 `bash scripts/install-all-checkin-macos.sh`；检查 `~/Library/LaunchAgents/com.idecheckin.*.plist` 是否存在 |
 | macOS 任务执行时报找不到 python3/node | 用 `PYTHON_BIN=... NODE_BIN=... bash scripts/install-all-checkin-macos.sh` 重新安装，把绝对路径写入 plist |
 | macOS 找不到 WorkBuddy / Trae 凭据 | 确认对应客户端已登录；WorkBuddy 检查 `~/.workbuddy/auth/workbuddy-desktop.info`，Trae 检查 `~/Library/Application Support/Trae CN/User/globalStorage/storage.json` |
@@ -280,7 +283,7 @@ ide-daily-checkin/
 ## 安全
 
 - 凭据文件与日志仅存在本地，已在 `.gitignore`。修改忽略规则前确认这几条还在。
-- macOS 下 WorkBuddy 凭据位于 `~/.workbuddy/auth/`，Trae 凭据位于 `~/Library/Application Support/Trae CN/User/globalStorage/storage.json`，均只在运行时读取解密，不落盘副本。
+- WorkBuddy 5.13.1 起凭据位于 `~/.workbuddy/auth/workbuddy-desktop.info`（Windows / macOS 相同），Trae 凭据在 macOS 位于 `~/Library/Application Support/Trae CN/User/globalStorage/storage.json`，均只在运行时读取解密，不落盘副本。
 - 脚本默认不打印令牌。`qoder_extract.py --json` 会输出明文 token，仅排错时使用。
 - Qoder 凭据解密依赖 DPAPI，必须在登录 Qoder 的同一 Windows 用户下提取。
 

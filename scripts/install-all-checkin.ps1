@@ -13,10 +13,14 @@
 # Old tasks removed by default (re-installable anytime via the per-system
 # install-*.ps1 / install-windows.ps1 scripts). Use -KeepExisting to skip removal.
 #
+# Streak warmup (WorkBuddyStreakWarmup) is NOT installed by default: the headless
+# CLI session shares login state with the desktop client and can invalidate it.
+# Use -WithStreak to register it (10:00, retry 18:00).
+#
 # Uninstall:
 #   Unregister-ScheduledTask -TaskName "AllAutoCheckin" -Confirm:$false
 
-param([switch]$KeepExisting)
+param([switch]$KeepExisting, [switch]$WithStreak)
 
 $ErrorActionPreference = "Stop"
 
@@ -47,7 +51,7 @@ Write-Host "Unified daily checkin - one-shot installer" -ForegroundColor Cyan
 Write-Host ("-" * 46) -ForegroundColor DarkGray
 
 # --- 1. locate pythonw ---
-Write-Host "[1/3] locate pythonw.exe ..." -NoNewline
+Write-Host "[1/5] locate pythonw.exe ..." -NoNewline
 $pythonw = $ManualPythonw
 if (-not $pythonw -or -not (Test-Path $pythonw)) { $pythonw = Find-Pythonw }
 if (-not $pythonw -or -not (Test-Path $pythonw)) {
@@ -58,7 +62,7 @@ if (-not $pythonw -or -not (Test-Path $pythonw)) {
 Write-Host " $pythonw" -ForegroundColor Green
 
 # --- 2. locate run_all_checkin.py ---
-Write-Host "[2/3] locate run_all_checkin.py ..." -NoNewline
+Write-Host "[2/5] locate run_all_checkin.py ..." -NoNewline
 $runner = Join-Path $PSScriptRoot "run_all_checkin.py"
 if (-not (Test-Path $runner)) {
     Write-Host " failed" -ForegroundColor Red
@@ -71,7 +75,7 @@ Write-Host " $runner" -ForegroundColor Green
 # --- 3. remove old per-system tasks (optional) ---
 $oldTasks = @("WorkBuddyAutoSignin", "WorkBuddyGrowthPoll", "QoderAutoSignin", "QoderSigninPoll", "TraeAutoSignin", "TraeSigninPoll")
 if (-not $KeepExisting) {
-    Write-Host "[3/3] remove old per-system tasks ..." -NoNewline
+    Write-Host "[3/5] remove old per-system tasks ..." -NoNewline
     foreach ($t in $oldTasks) {
         $existing = Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue
         if ($existing) {
@@ -81,11 +85,11 @@ if (-not $KeepExisting) {
     }
     Write-Host " done" -ForegroundColor Green
 } else {
-    Write-Host "[3/3] keep existing tasks (-KeepExisting)" -ForegroundColor Yellow
+    Write-Host "[3/5] keep existing tasks (-KeepExisting)" -ForegroundColor Yellow
 }
 
 # --- 4. create unified task ---
-Write-Host "[4/4] create AllAutoCheckin ..." -NoNewline
+Write-Host "[4/5] create AllAutoCheckin ..." -NoNewline
 try {
     $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive
     $act = New-ScheduledTaskAction -Execute $pythonw -Argument "`"$runner`"" -WorkingDirectory $PSScriptRoot
@@ -110,6 +114,43 @@ try {
 }
 Write-Host " done" -ForegroundColor Green
 
+# --- 5. streak warmup task (default off) ---
+if ($WithStreak) {
+    Write-Host "[5/5] create WorkBuddyStreakWarmup ..." -NoNewline
+    $streak = Join-Path $PSScriptRoot "streak_warmup.py"
+    if (-not (Test-Path $streak)) {
+        Write-Host " failed" -ForegroundColor Red
+        Write-Host "streak_warmup.py not found next to this script." -ForegroundColor Yellow
+        exit 1
+    }
+    $streak = (Resolve-Path $streak).Path
+    try {
+        $sAct = New-ScheduledTaskAction -Execute $pythonw -Argument "`"$streak`"" -WorkingDirectory $PSScriptRoot
+        $sTris = @(
+            (New-ScheduledTaskTrigger -Daily -At "10:00"),
+            (New-ScheduledTaskTrigger -Daily -At "18:00")
+        )
+        $sSet = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries `
+                -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew `
+                -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+        Register-ScheduledTask -TaskName "WorkBuddyStreakWarmup" `
+            -Action $sAct -Trigger $sTris -Settings $sSet -Principal $principal `
+            -Description "WorkBuddy growth-center streak: run one headless CLI session per day, verify streak days grow, retry at 18:00 if the 10:00 run failed" -Force | Out-Null
+        Write-Host " done" -ForegroundColor Green
+    } catch {
+        Write-Host " failed" -ForegroundColor Red
+        Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red
+        exit 1
+    }
+} else {
+    Write-Host "[5/5] remove WorkBuddyStreakWarmup ..." -NoNewline
+    $existing = Get-ScheduledTask -TaskName "WorkBuddyStreakWarmup" -ErrorAction SilentlyContinue
+    if ($existing) {
+        Unregister-ScheduledTask -TaskName "WorkBuddyStreakWarmup" -Confirm:$false
+    }
+    Write-Host " done" -ForegroundColor Green
+}
+
 # --- report ---
 Write-Host ""
 Write-Host "Unified task registered:" -ForegroundColor Green
@@ -117,6 +158,13 @@ $t = Get-ScheduledTask -TaskName "AllAutoCheckin"
 $i = Get-ScheduledTaskInfo -TaskName "AllAutoCheckin"
 Write-Host ("  AllAutoCheckin  {0}  daily 10:20 / 12:20 / 14:20 / 15:00 / 20:30" -f $t.State)
 Write-Host ("  next run {0}" -f $i.NextRunTime) -ForegroundColor DarkGray
+if ($WithStreak) {
+    $st = Get-ScheduledTask -TaskName "WorkBuddyStreakWarmup"
+    Write-Host ("  WorkBuddyStreakWarmup  {0}  daily 10:00 / 18:00" -f $st.State)
+} else {
+    Write-Host "  WorkBuddyStreakWarmup  not installed (-WithStreak to enable; headless CLI session may invalidate desktop login)" -ForegroundColor DarkGray
+}
+Write-Host ""
 
 Write-Host ""
 $logFile = Join-Path $PSScriptRoot "all_checkin.log"
