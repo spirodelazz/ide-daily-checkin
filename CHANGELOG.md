@@ -1,5 +1,41 @@
 # Changelog
 
+## 2026-12-24
+
+### Fixed
+
+- `run_all_checkin.py` 不再用一份默认退出码表猜测结果：每步显式声明映射，WorkBuddy 的 `2`（无凭据/异常）与 Qoder 的失败不再被统计成 `ok`；WorkBuddy 日志里的 `NO_AUTH` / `AUTH_ERROR` / `AUTH_REJECTED` 等认证失败会细分为 `login_required`
+- `run_all_checkin.py` 汇入 `all_checkin.log` 时正确解析 `signin.log` 的 `[时间] {json}` 前缀，WorkBuddy 明细保持结构化并保留时间；非 JSON 行按所属系统标记 `script`，不再一律算作 `signin`
+- 汇总行 `detail` 优先采用子脚本落盘的结构化结果，silent 模式下 WorkBuddy 的失败原因不再只剩 `exit=1`；WorkBuddy 步骤超时放宽到 450s，给脚本自身 420s 预算留出写日志时间
+- `qoder_checkin.py` 退出码细分为 `0` 成功/已领/待下发、`1` 失败、`3` 需重新提取凭据（此前失败统一返回 `2`）
+- `qoder_extract.py` 读不到有效会话时返回退出码 `3`（此前固定返回 0）；新追加账号写入 `expiresAt`；安装目录发现改为 `QODER_INSTALL_DIR`/`QODER_HOME` → 标准路径 → 注册表 → `D:\Qoder CN` 兜底，不再硬编码个人路径；支持 `--help`
+- Trae 请求固定 15s 超时（`AbortSignal.timeout`），避免服务端挂起时被主控强杀丢日志；macOS 可执行文件改为读取 `Info.plist` 的 `CFBundleExecutable`（`macAppExecutable()`），`trae_keepalive.mjs` 不再写死 `Electron` 路径与进程名
+- `trae_hidden.vbs` 接受安装脚本传入的 `node.exe` 绝对路径（`install-trae-windows.ps1` 已传入），Node 不在默认目录时单系统任务不再失败
+- `probe_streak.py` 改为 `main()` 入口并捕获异常：`--days` 读取失败统一输出 `days=-1` 且退出码 1，不再抛原始 traceback
+
+### Added
+
+- 新增 `tests/` 契约测试，覆盖退出码映射、日志汇入、汇总摘要与 Qoder 退出码；CI 每个 Python 矩阵组合都会运行 `python -m unittest discover -s tests -v`
+- 新增 Node 测试（`tests/node/trae_helpers.test.mjs`，`node:test`），覆盖 macOS 可执行文件发现与 `postJson` 正常响应/超时中止
+- 接入工程化检查：`ruff.toml`（ruff）、`package.json` + `eslint.config.mjs`（ESLint 10 + globals）、`shellcheck`、`.gitattributes`；CI 增加 macOS 矩阵、ruff/eslint/shellcheck 与 Node 测试，并保留 PowerShell 语法解析
+
+### Changed
+
+- 新增 `scripts/common.py` 作为共享基建：北京时间 `bj_now/bj_today/bj_date`、统一退出码与结果记录协议 `result_record/append_jsonl`、跨进程单实例锁 `RunLock`
+- 时间口径统一为北京时间（UTC+8）：`signin.py` 的日志时间与待人工快照、`streak_warmup.py` 的日志与状态日期不再用本机 `datetime.now()`，与主控、Qoder、Trae 一致
+- 单实例锁：`run_all_checkin.py` 与 `streak_warmup.py` 启动时获取文件锁（`.run_all.lock` / `.streak_warmup.lock`），已有实例在跑时直接跳过并记一条 `SKIPPED`；锁由操作系统在进程退出/崩溃时自动释放，无需人工清理
+- Qoder 增加整体时间预算：`QODER_BUDGET_SECONDS` 可覆盖，默认 90s、上限 110s；HTTP 超时随剩余预算收缩，空列表重查与批量领取在预算不足时提前收尾并写日志，避免被主控 120s 超时强杀
+- 统一结果记录形状为 `script + time(北京时间) + result + 自定义字段`：主控汇总行增加 `result`（`OK`/`LOGIN_REQUIRED`/`FAIL`），Qoder 日志与 `log_run` 改用共享协议
+- `all_checkin.log` 超过 2MB 时在下次统一签到开始时自动轮转为 `.log.1`~`.log.3`（`common.rotate_log`），并将 `scripts/*.log.*` 加入 `.gitignore`
+- `install-all-checkin.ps1` 增加非阻塞 preflight 警告：Node、`qoder_accounts.json`、WorkBuddy 与 Trae 凭据缺失时提示；README 目录结构与贡献检查命令同步更新
+
+### Refactored
+
+- 新增 `scripts/schedule.json` 作为计划任务时点唯一来源（任务名 / label / 每日时点 / 超时分钟数），`install-all-checkin.ps1`、`install-all-checkin-macos.sh`、`install-qoder-windows.ps1`、`install-trae-windows.ps1` 全部改为读取它；新增 `tests/test_schedule.py` 校验配置结构、安装脚本接入与 README 表格同步
+- 拆分凭据助手：`signin.py` 不再内嵌百余行 `AUTH_HELPER_JS`，改为独立 `scripts/workbuddy_auth_helper.cjs`（由客户端以 `ELECTRON_RUN_AS_NODE=1` 直接执行），缺失时报 `HELPER_MISSING`；新增 Node 侧助手协议测试并纳入 `node --check`
+- 收拢公共工具：`qoder_checkin.py` / `qoder_extract.py` 重复的 `read_json`、`atomic_write_json`、`coerce_exp` 与 JWT 解析移入 `scripts/common.py`；`atomic_write_json` 改为同目录唯一临时文件 + fsync + 0600 权限
+- README 目录结构/贡献说明、`docs/qoder-internals.md` 文件清单与 CI 检查同步更新
+
 ## 2026-12-21
 
 ### Fixed

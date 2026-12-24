@@ -207,6 +207,8 @@ tail -n 5 scripts/all_checkin.log
 
 ## 计划任务
 
+所有时点集中定义在 `scripts/schedule.json`（任务名 / label / 每日时点 / 超时分钟数）：Windows 与 macOS 安装脚本直接读取它，修改时点只需改这一处并同步下方表格（`tests/test_schedule.py` 会校验 README 表格与配置一致）。
+
 ### Windows
 
 | 任务名 | 触发（北京时间） | 内容 |
@@ -234,6 +236,9 @@ launchd 的 `StartCalendarInterval` 在睡眠唤醒后会补触一次；plist �
 ```
 ide-daily-checkin/
 ├── scripts/
+│   ├── common.py                    共享基建（北京时间、结果协议、JSON/JWT、单实例锁）
+│   ├── schedule.json                计划任务时点唯一来源（Windows / macOS 安装脚本读取）
+│   ├── workbuddy_auth_helper.cjs    WorkBuddy 凭据助手（由 signin.py 经客户端运行时执行）
 │   ├── run_all_checkin.py           统一主控（续期 + 三套签到，汇总 all_checkin.log）
 │   ├── install-all-checkin.ps1      注册统一任务（Windows）
 │   ├── install-all-checkin-macos.sh 注册 launchd 任务（macOS）
@@ -245,6 +250,10 @@ ide-daily-checkin/
 │   ├── trae_auth.mjs                Trae 凭据读取（解密 + 设备号），被下面两个脚本共用
 │   ├── trae_keepalive.mjs           Trae 登录态续期（临期拉起客户端并复核）
 │   └── trae_checkin_api.mjs         Trae 签到（纯 API）
+├── tests/                           离线契约与单元测试（Python unittest + Node node:test）
+├── ruff.toml                        Python lint 配置（ruff）
+├── package.json / package-lock.json / eslint.config.mjs
+│                                    JS 开发/CI 工具链（仅 lint 与测试，运行时零 npm 依赖）
 ├── docs/
 │   ├── workbuddy.md                 WorkBuddy 原理与任务配置
 │   ├── qoder.md                     Qoder 部署与排障
@@ -253,11 +262,11 @@ ide-daily-checkin/
 └── CHANGELOG.md
 ```
 
-`qoder_config.json`、`qoder_accounts.json`、`.qoder_token_cache.json`、全部 `*.log` 与运行状态（`.streak_state.json`、`.pending_manual.json`）已在 `.gitignore` 中排除。
+`qoder_config.json`、`qoder_accounts.json`、`.qoder_token_cache.json`、全部 `*.log`、运行状态（`.streak_state.json`、`.pending_manual.json`）与单实例锁（`.run_all.lock`、`.streak_warmup.lock`）已在 `.gitignore` 中排除。
 
 ## 日志
 
-日常只需要看 `scripts/all_checkin.log`：每次运行先汇入各步的新增明细行（`script` 字段区分归属），最后一行是汇总。各脚本另有自己的原生日志，`trae_keepalive.log` 记凭据剩余天数与续期结果，`streak_warmup.log` 是连签保活的会话与复核过程。
+日常只需要看 `scripts/all_checkin.log`：每次运行先汇入各步的新增明细行（`script` 字段区分归属），最后一行是汇总。`all_checkin.log` 超过 2MB 会在下次统一签到开始时自动轮转为 `.log.1`~`.log.3`（保留 3 份）。各脚本另有自己的原生日志，`trae_keepalive.log` 记凭据剩余天数与续期结果，`streak_warmup.log` 是连签保活的会话与复核过程。同一时间只允许一个统一签到或连签保活实例运行，重复触发会记一条 `SKIPPED` 后跳过。
 
 ## 常见问题
 
@@ -297,14 +306,21 @@ ide-daily-checkin/
 
 ## 贡献
 
-欢迎 Issue 与 PR。改动脚本后至少跑一次语法检查（与 CI 一致）：
+欢迎 Issue 与 PR。改动后至少跑一次与 CI 一致的检查：
 
-```powershell
-python -m py_compile scripts\run_all_checkin.py scripts\qoder_checkin.py scripts\qoder_extract.py scripts\signin.py scripts\streak_warmup.py
-node --check scripts\trae_auth.mjs
-node --check scripts\trae_checkin_api.mjs
-node --check scripts\trae_keepalive.mjs
+```bash
+python -m unittest discover -s tests -v
+ruff check scripts tests
+
+npm ci
+npm run lint
+npm test
+
 bash -n scripts/install-all-checkin-macos.sh
+shellcheck scripts/install-all-checkin-macos.sh
+
+# Python 语法编译（Windows 命令分隔符为 \）
+python -m py_compile scripts/common.py scripts/run_all_checkin.py scripts/qoder_checkin.py scripts/qoder_extract.py scripts/signin.py scripts/streak_warmup.py scripts/probe_streak.py
 ```
 
 ## 许可证

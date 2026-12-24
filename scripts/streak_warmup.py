@@ -27,15 +27,17 @@ import socket
 import subprocess
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPT_DIR)
 
 import signin  # noqa: E402  复用凭证解密与探针逻辑
+from common import RunLock, bj_date, bj_now, bj_today  # noqa: E402
 
 STATE_FILE = os.path.join(SCRIPT_DIR, ".streak_state.json")
 LOG_FILE = os.path.join(SCRIPT_DIR, "streak_warmup.log")
+LOCK_FILE = os.path.join(SCRIPT_DIR, ".streak_warmup.lock")
 PROBE = os.path.join(SCRIPT_DIR, "probe_streak.py")
 
 PROMPT = "回复ok"
@@ -47,7 +49,7 @@ STATE_FRESH_DAYS = 2        # 状态文件最多往回看几天才用于"今天�
 
 
 def log(msg):
-    line = "[%s] %s" % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), msg)
+    line = "[%s] %s" % (bj_now(), msg)
     try:
         with open(LOG_FILE, "a", encoding="utf-8") as f:
             f.write(line + "\n")
@@ -71,11 +73,11 @@ def read_state():
 
 def write_state(days, result, ok):
     data = {
-        "date": datetime.now().strftime("%Y-%m-%d"),
+        "date": bj_today(),
         "days": days,
         "result": result,
         "ok": bool(ok),
-        "verifiedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "verifiedAt": bj_now(),
     }
     try:
         with open(STATE_FILE, "w", encoding="utf-8") as f:
@@ -267,12 +269,23 @@ def run_cli(node, cli, token, workdir):
 
 
 def main():
+    lock = RunLock(LOCK_FILE)
+    if not lock.acquire():
+        log("已有连签保活实例在运行（%s），本次跳过" % (lock.holder() or "另一实例"))
+        return 0
+    try:
+        return _run()
+    finally:
+        lock.release()
+
+
+def _run():
     argv = sys.argv[1:]
     dry_run = "--dry-run" in argv
 
     log("=== 连签保活开始 ===")
     state = read_state()
-    today = datetime.now().date()
+    today = bj_date()
     if state and state.get("date") == today.strftime("%Y-%m-%d") and state.get("ok") and not dry_run:
         log("今天已校验通过（days=%s，%s），无需处理" % (state.get("days"), state.get("verifiedAt")))
         return 0

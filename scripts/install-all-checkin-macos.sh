@@ -2,9 +2,9 @@
 # install-all-checkin-macos.sh - macOS 统一每日签到安装脚本（WorkBuddy + Trae CN）
 #
 # 默认只注册统一签到 LaunchAgent：
-#   com.idecheckin.all           10:20 主跑，12:20 / 14:20 收旅行礼物，15:00 / 20:30 兜底
+#   com.idecheckin.all           （时点来自 schedule.json 的 unified.macos.daily）
 # 可选 --with-streak 额外注册连签保活：
-#   com.idecheckin.streakwarmup  10:00 连签保活，失败当日 18:00 重试
+#   com.idecheckin.streakwarmup  （时点来自 schedule.json 的 streak.macos.daily）
 #   （macOS 上无头 CLI 会话可能触发客户端刷新登录态，导致桌面端被登出，默认不安装）
 #
 # 用法：
@@ -22,6 +22,7 @@ UID_NUM="$(id -u)"
 WITH_STREAK=0
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCHEDULE_FILE="$SCRIPT_DIR/schedule.json"
 RUNNER="$SCRIPT_DIR/run_all_checkin.py"
 WARMUP="$SCRIPT_DIR/streak_warmup.py"
 
@@ -66,7 +67,7 @@ if [ -z "$NODE_BIN" ]; then
   echo "WARNING: 未找到 node，Trae 签到需要 Node.js >= 22，安装后重跑本脚本" >&2
 fi
 
-for f in "$RUNNER" "$WARMUP"; do
+for f in "$RUNNER" "$WARMUP" "$SCHEDULE_FILE"; do
   if [ ! -f "$f" ]; then
     echo "缺少 $f" >&2
     exit 1
@@ -81,16 +82,19 @@ fi
 PATH_ENV="$(dirname "$PYTHON_BIN"):$PATH_ENV:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 generate_plist() {
-  local label="$1" script="$2" plist_path="$3" log_prefix="$4"
-  shift 4
+  local label="$1" script="$2" plist_path="$3" log_prefix="$4" job_key="$5"
   LABEL="$label" SCRIPT="$script" PLIST="$plist_path" LOG_PREFIX="$log_prefix" \
-  PY="$PYTHON_BIN" WORKDIR="$SCRIPT_DIR" PATH_ENV="$PATH_ENV" INTERVALS="$*" \
-  python3 - <<'PY'
+  PY="$PYTHON_BIN" WORKDIR="$SCRIPT_DIR" PATH_ENV="$PATH_ENV" \
+  SCHEDULE_FILE="$SCHEDULE_FILE" JOB="$job_key" \
+  "$PYTHON_BIN" - <<'PY'
+import json
 import os
 import plistlib
 
+with open(os.environ["SCHEDULE_FILE"], encoding="utf-8") as fh:
+    schedule = json.load(fh)
 intervals = []
-for item in os.environ["INTERVALS"].split():
+for item in schedule[os.environ["JOB"]]["macos"]["daily"]:
     hour, minute = item.split(":")
     intervals.append({"Hour": int(hour), "Minute": int(minute)})
 
@@ -117,17 +121,28 @@ with open(os.environ["PLIST"], "wb") as fh:
 PY
 }
 
+schedule_daily() {
+  "$PYTHON_BIN" - "$SCHEDULE_FILE" "$1" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    schedule = json.load(fh)
+print(" / ".join(schedule[sys.argv[2]]["macos"]["daily"]))
+PY
+}
+
 mkdir -p "$AGENTS_DIR"
 
 generate_plist "$LABEL_ALL" "$RUNNER" "$AGENTS_DIR/$LABEL_ALL.plist" "launchd-all" \
-  10:20 12:20 14:20 15:00 20:30
+  "unified"
 launchctl bootout "gui/${UID_NUM}/${LABEL_ALL}" >/dev/null 2>&1 || true
 launchctl bootstrap "gui/${UID_NUM}" "$AGENTS_DIR/$LABEL_ALL.plist"
 launchctl enable "gui/${UID_NUM}/${LABEL_ALL}" >/dev/null 2>&1 || true
 
 if [ "$WITH_STREAK" = "1" ]; then
   generate_plist "$LABEL_STREAK" "$WARMUP" "$AGENTS_DIR/$LABEL_STREAK.plist" "launchd-streak" \
-    10:00 18:00
+    "streak"
   launchctl bootout "gui/${UID_NUM}/${LABEL_STREAK}" >/dev/null 2>&1 || true
   launchctl bootstrap "gui/${UID_NUM}" "$AGENTS_DIR/$LABEL_STREAK.plist"
   launchctl enable "gui/${UID_NUM}/${LABEL_STREAK}" >/dev/null 2>&1 || true
@@ -149,9 +164,9 @@ fi
 
 echo ""
 echo "已注册 launchd 任务："
-echo "  $LABEL_ALL   每天 10:20 / 12:20 / 14:20 / 15:00 / 20:30"
+echo "  $LABEL_ALL   每天 $(schedule_daily unified)"
 if [ "$WITH_STREAK" = "1" ]; then
-  echo "  $LABEL_STREAK  每天 10:00 / 18:00"
+  echo "  $LABEL_STREAK  每天 $(schedule_daily streak)"
 else
   echo "  （未安装 $LABEL_STREAK；需要时加 --with-streak，注意可能影响桌面端登录态）"
 fi

@@ -5,8 +5,10 @@
 ## 文件清单
 
 ```
+common.py                 共享基建（read_json / atomic_write_json / coerce_exp / JWT 解析）
 qoder_checkin.py          签到主脚本（单文件自包含，纯标准库）
 qoder_extract.py          凭据提取（DPAPI + AES-GCM + runtime-info.exe，一次性/失效重跑）
+schedule.json             计划任务时点（install-qoder-windows.ps1 读取 qoder.windows）
 install-qoder-windows.ps1 注册计划任务 QoderAutoSignin + QoderSigninPoll
 qoder_config.json         设备标识（Cosy-*）+ baseUrls + notify + refreshMarginH
 qoder_accounts.json       账号数组（accessToken / refreshToken / expiresAt / uid / name）
@@ -20,14 +22,17 @@ qoder_checkin.log         运行日志（JSON Lines，每行一次运行）
 
 ```
 路径常量          HERE 下 qoder_ 前缀文件（env QODER_CONFIG_FILE / QODER_ACCOUNTS_FILE 可覆盖）
-配置读取          read_json / CONFIG / _env_or_conf（env 优先于 config）
+配置读取          read_json（common.py）/ CONFIG / _env_or_conf（env 优先于 config）
 设备头            device_headers()：config.json 的 device 块 → Cosy-* 请求头（env 可覆盖）
-HTTP              _raw() 单请求；api_call() 端点轮换：网络错误(0)/404 换下一个 base，
+HTTP              _raw() 单请求（超时随剩余预算收缩，预算耗尽返回伪状态 -1）；
+                  api_call() 端点轮换：网络错误(0)/404 换下一个 base，预算耗尽立即返回，
                   其余状态码（含 401）视为该端点已给出结论，记住可用的 _BASE
-过期时间          jwt_exp()（JWT 解 exp，国内版 dt- 令牌非 JWT 恒为 0）
-                  coerce_exp()：ISO 字符串 / epoch 秒 / epoch 毫秒 → 统一 epoch 秒
+时间预算          _parse_budget/_start_budget/_budget_left：QODER_BUDGET_SECONDS 可覆盖，
+                  默认 90s、上限 110s（主控给 Qoder 步骤的进程超时为 120s）
+过期时间          jwt_exp()/jwt_uid()/coerce_exp()（common.py；国内版 dt- 令牌非 JWT 恒为 0）
+                  把 ISO 字符串 / epoch 秒 / epoch 毫秒统一成 epoch 秒
 token 刷新        do_refresh()：POST /api/v1/deviceToken/refresh {"refresh_token": ...}
-持久化            persist()：写缓存 + 回写 accounts.json（token 轮换后不丢）
+持久化            persist()：写缓存 + 回写 accounts.json（atomic_write_json，common.py）
 账号加载          load_accounts()：env QODER_ACCOUNTS + accounts 文件 → 按 uid/refreshToken 去重 → apply_cache
 签到核心          ensure_token() 三层策略：
                     1) token 有效（距过期 > refreshMarginH=72h）→ 直接用
@@ -39,6 +44,7 @@ token 刷新        do_refresh()：POST /api/v1/deviceToken/refresh {"refresh_to
 输出              push()（企业微信/PushPlus/Webhook，配置留空即关）+ log_run()（JSON 行落盘）
 入口              main(argv)：silent / silent-poll / poll（仅影响日志 trigger 字段）；
                   pythonw 下 stdout 为 None 已兜底；顶层 try/except 保证异常也落日志
+退出码            exit_code_for()：0=成功/已领/待下发，1=有账号失败，3=有账号需重新提取凭据
 ```
 
 ### 状态机

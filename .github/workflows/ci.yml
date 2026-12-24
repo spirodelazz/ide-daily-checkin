@@ -1,4 +1,4 @@
-name: Syntax Check
+name: CI
 
 on:
   pull_request:
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   python:
-    name: Python compile (${{ matrix.os }}, ${{ matrix.python }})
+    name: Python (${{ matrix.os }}, ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     strategy:
@@ -29,6 +29,8 @@ jobs:
             python: '3.9'
           - os: windows-latest
             python: '3.13'
+          - os: macos-latest
+            python: '3.13'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -36,28 +38,55 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Compile all Python scripts
         run: |
-          python -m py_compile scripts/run_all_checkin.py scripts/qoder_checkin.py scripts/qoder_extract.py scripts/signin.py scripts/streak_warmup.py
+          python -m py_compile scripts/common.py scripts/run_all_checkin.py scripts/qoder_checkin.py scripts/qoder_extract.py scripts/signin.py scripts/streak_warmup.py scripts/probe_streak.py
           echo "All Python scripts compiled OK"
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Ruff lint
+        if: runner.os == 'Linux' && matrix.python == '3.13'
+        run: |
+          python -m pip install ruff==0.17.8
+          ruff check scripts tests
+      - name: Parse PowerShell installers (syntax)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($f in Get-ChildItem scripts\*.ps1) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error "$($f.Name): $($_.Message)" }
+              $failed = $true
+            }
+          }
+          if ($failed) { exit 1 }
+          Write-Host "PowerShell syntax OK"
       - name: Bash syntax check (macOS installer)
-        if: runner.os == 'Linux'
+        if: runner.os != 'Windows'
         run: bash -n scripts/install-all-checkin-macos.sh
+      - name: ShellCheck (macOS installer)
+        if: runner.os == 'Linux'
+        run: shellcheck scripts/install-all-checkin-macos.sh
 
   node:
-    name: Node syntax (${{ matrix.os }})
+    name: Node lint & tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Syntax-check all JS modules
-        run: |
-          node --check scripts/trae_auth.mjs
-          node --check scripts/trae_checkin_api.mjs
-          node --check scripts/trae_keepalive.mjs
-          echo "All JS modules OK"
+          cache: npm
+      - name: Install dev tooling
+        run: npm ci
+      - name: ESLint
+        run: npm run lint
+      - name: Node tests
+        run: npm test

@@ -11,6 +11,8 @@ Qoder 没有公开的登录接口，token 只存在客户端本地。
 
 ## 独立任务（可选）
 
+任务名、时点、参数与超时由 `scripts/schedule.json` 的 `qoder.windows` 提供，`install-qoder-windows.ps1` 直接读取；下表为当前默认值。
+
 | 任务名 | 用途 | 触发 | 命令 | 超时 |
 |---|---|---|---|---|
 | `QoderAutoSignin` | 额度 10:00 刷新后立即领取 | 10:10 | `pythonw.exe qoder_checkin.py silent` | 10 分钟 |

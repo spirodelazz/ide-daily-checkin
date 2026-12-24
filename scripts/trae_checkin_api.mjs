@@ -33,6 +33,21 @@ const LOG_FILE = path.join(HERE, 'trae_checkin.log');
 // 剩余有效期低于该天数即在日志里显式告警（客户端只在 token 剩 ≤300s 或已过期时才续期，
 // 所以"很久没打开 Trae"必然走到过期，提前 N 天给出可操作提示）
 const EXPIRY_WARN_DAYS = 3;
+// 单次 HTTP 请求超时：防止服务端挂住时整个步骤被主控 300s 超时强杀、丢失结果日志
+const REQUEST_TIMEOUT_MS = 15000;
+
+export async function postJson(host, ep, headers, timeoutMs = REQUEST_TIMEOUT_MS) {
+  const res = await fetch(host + ep, {
+    method: 'POST',
+    headers,
+    body: '{}',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const text = await res.text();
+  let body = null;
+  try { body = JSON.parse(text); } catch { /* 保留原文 */ }
+  return { http: res.status, body, text: text.slice(0, 400) };
+}
 
 // ── 日志（JSON Lines，风格与 signin.log / qoder_checkin.log 一致）────────
 // 每条记录都带上 token 到期信息，便于从日志回溯"什么时候开始失效"
@@ -78,13 +93,7 @@ async function main() {
     'x-device-id': deviceId,
   };
 
-  const call = async (ep) => {
-    const res = await fetch(info.host + ep, { method: 'POST', headers, body: '{}' });
-    const text = await res.text();
-    let body = null;
-    try { body = JSON.parse(text); } catch { /* 保留原文 */ }
-    return { http: res.status, body, text: text.slice(0, 400) };
-  };
+  const call = (ep) => postJson(info.host, ep, headers);
 
   // token 过期直接判定需登录（打开一次 Trae 客户端即可刷新凭据）
   if (expired) {
@@ -182,10 +191,14 @@ async function main() {
   return 1;
 }
 
-try {
-  process.exit(await main());
-} catch (e) {
-  console.error('[ERROR]', e.message);
-  try { logRun({ result: 'ERROR', msg: String(e.message).slice(0, 200) }); } catch { /* ignore */ }
-  process.exit(1);
+const isMain = process.argv[1] &&
+  path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase();
+if (isMain) {
+  try {
+    process.exit(await main());
+  } catch (e) {
+    console.error('[ERROR]', e.message);
+    try { logRun({ result: 'ERROR', msg: String(e.message).slice(0, 200) }); } catch { /* ignore */ }
+    process.exit(1);
+  }
 }

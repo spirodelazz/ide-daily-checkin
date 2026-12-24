@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { loadAuthInfo, readStorage, bj, daysLeft, storagePath } from './trae_auth.mjs';
+import { loadAuthInfo, readStorage, bj, daysLeft, macAppExecutable } from './trae_auth.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LOG_FILE = path.join(HERE, 'trae_keepalive.log');
@@ -46,11 +46,11 @@ function logRun(rec) {
 function traeExe() {
   if (process.platform === 'darwin') {
     const home = os.homedir();
-    const cands = [
-      process.env.TRAE_EXE || '',
-      '/Applications/Trae CN.app/Contents/MacOS/Electron',
-      path.join(home, 'Applications', 'Trae CN.app', 'Contents', 'MacOS', 'Electron'),
-    ];
+    const cands = [process.env.TRAE_EXE || ''];
+    for (const app of ['/Applications/Trae CN.app', path.join(home, 'Applications', 'Trae CN.app')]) {
+      const exe = macAppExecutable(app);
+      if (exe) cands.push(exe);
+    }
     return cands.find(p => p && fs.existsSync(p)) || null;
   }
   const local = process.env.LOCALAPPDATA || '';
@@ -67,7 +67,7 @@ function traeExe() {
 function traeRunning() {
   if (process.platform === 'darwin') {
     try {
-      execFileSync('pgrep', ['-f', 'Trae CN.app/Contents/MacOS/Electron'], { stdio: 'ignore', timeout: 15000 });
+      execFileSync('pgrep', ['-f', 'Trae CN.app/Contents/MacOS/'], { stdio: 'ignore', timeout: 15000 });
       return true;
     } catch {
       return false;

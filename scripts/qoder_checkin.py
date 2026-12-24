@@ -22,16 +22,16 @@ Qoder 每日自动签到 · qoder_checkin.py
     pythonw qoder_checkin.py silent       # 计划任务：每日签到
     pythonw qoder_checkin.py silent-poll  # 计划任务：白天轮询（活动未下发时兜底）
 
+退出码：0=全部成功/已领/待下发，1=有账号失败，3=有账号需重新提取凭据。
+
 凭据来源：先在本机跑一次 qoder_extract.py（token 到期彻底失效后重新提取）。
 """
-import base64
 import json
 import os
 import sys
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
 
 # pythonw 下 sys.stdout/stderr 为 None，先兜底
 if sys.stdout is None:
@@ -43,6 +43,20 @@ try:
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
     pass
+
+from common import (
+    EXIT_FAIL,
+    EXIT_LOGIN_REQUIRED,
+    EXIT_OK,
+    append_jsonl,
+    atomic_write_json,
+    bj_now,
+    coerce_exp,
+    jwt_exp,
+    jwt_uid,
+    read_json,
+    result_record,
+)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.getenv("QODER_CONFIG_FILE", "").strip() or os.path.join(HERE, "qoder_config.json")
@@ -61,6 +75,16 @@ PATH_REFRESH = "/api/v1/deviceToken/refresh"
 EMPTY_RETRY_TIMES = 3
 EMPTY_RETRY_WAIT = 20
 
+# 本次运行的总时间预算（秒）：预算耗尽前收尾写日志，避免被主控的进程超时强杀。
+# run_all_checkin.py 给 Qoder 步骤的 timeout 是 120s，默认值和上限都必须留在它之内。
+DEFAULT_BUDGET_SECONDS = 90.0
+MAX_BUDGET_SECONDS = 110.0
+BUDGET_OUT_STATUS = -1   # 伪 HTTP 状态：预算耗尽，请求未发出
+
+_started_at = None
+_budget_seconds = DEFAULT_BUDGET_SECONDS
+_budget_warning = None
+
 QYWX_URL = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key="
 PUSHPLUS_URL = "https://www.pushplus.plus/send"
 
@@ -78,15 +102,6 @@ DEVICE_KEYS = [
 
 
 # ── 配置读取 ──────────────────────────────────────────────
-def read_json(path, default):
-    try:
-        with open(path, "r", encoding="utf-8-sig", errors="replace") as fh:
-            text = fh.read().lstrip("\ufeff").strip()
-        return json.loads(text) if text else default
-    except (FileNotFoundError, OSError, ValueError, TypeError):
-        return default
-
-
 CONFIG = read_json(CONFIG_FILE, {})
 if not isinstance(CONFIG, dict):
     CONFIG = {}
@@ -156,8 +171,33 @@ def device_headers():
     return h
 
 
-def bj(fmt="%Y-%m-%d %H:%M:%S"):
-    return time.strftime(fmt, time.gmtime(time.time() + 8 * 3600))
+def _parse_budget(default=DEFAULT_BUDGET_SECONDS, maximum=MAX_BUDGET_SECONDS):
+    """解析 QODER_BUDGET_SECONDS；非法或越界值夹回安全区间，绝不抛异常。"""
+    raw = os.environ.get("QODER_BUDGET_SECONDS")
+    if not raw:
+        return default, None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return default, "QODER_BUDGET_SECONDS=%r 不是数字，已回落 %s 秒" % (raw, int(default))
+    if val <= 0:
+        return default, "QODER_BUDGET_SECONDS=%s 必须为正数，已回落 %s 秒" % (raw, int(default))
+    if val > maximum:
+        return maximum, "QODER_BUDGET_SECONDS=%s 超过本脚本上限，已夹到 %s 秒" % (raw, int(maximum))
+    return val, None
+
+
+def _start_budget():
+    global _started_at, _budget_seconds, _budget_warning
+    _budget_seconds, _budget_warning = _parse_budget()
+    _started_at = time.monotonic()
+
+
+def _budget_left():
+    """本次运行还剩多少秒可用于请求与等待；未启动预算时返回默认总预算。"""
+    if _started_at is None:
+        return _budget_seconds
+    return _budget_seconds - (time.monotonic() - _started_at)
 
 
 # ── HTTP ─────────────────────────────────────────────────
@@ -165,6 +205,9 @@ _opener = urllib.request.build_opener()
 
 
 def _raw(base, path, method, token="", body=None):
+    left = _budget_left()
+    if left <= 0.5:
+        return BUDGET_OUT_STATUS, {"error": "本次运行时间预算已耗尽"}, base
     url = base.rstrip("/") + path
     headers = {"Accept": "application/json", "User-Agent": UA}
     headers.update(device_headers())
@@ -176,7 +219,7 @@ def _raw(base, path, method, token="", body=None):
         data = json.dumps(body or {}).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with _opener.open(req, timeout=30) as resp:
+        with _opener.open(req, timeout=min(30.0, max(0.1, left))) as resp:
             text = resp.read().decode("utf-8", "replace")
             status = resp.status
     except urllib.error.HTTPError as e:
@@ -206,66 +249,14 @@ def api_call(path, method="GET", token="", body=None):
     last = (0, "no base", "")
     for base in bases:
         status, data, _ = _raw(base, path, method, token, body)
+        if status == BUDGET_OUT_STATUS:
+            return status, data, base
         if status in (0, 404):
             last = (status, data, base)
             continue
         _BASE = base
         return status, data, base
     return last
-
-
-# ── JWT / 过期时间 ────────────────────────────────────────
-def _b64(seg):
-    seg += "=" * (-len(seg) % 4)
-    try:
-        return json.loads(base64.urlsafe_b64decode(seg))
-    except Exception:
-        return {}
-
-
-def jwt_exp(token):
-    parts = str(token or "").split(".")
-    if len(parts) != 3:
-        return 0
-    try:
-        return int(_b64(parts[1]).get("exp") or 0)
-    except (TypeError, ValueError):
-        return 0
-
-
-def jwt_uid(token):
-    parts = str(token or "").split(".")
-    if len(parts) != 3:
-        return ""
-    data = _b64(parts[1])
-    for k in ("sub", "uid", "user_id", "userId", "id"):
-        if data.get(k):
-            return str(data[k])
-    return ""
-
-
-def coerce_exp(v):
-    """把 expiresAt 统一成 epoch 秒。兼容：int/float、纯数字字符串（秒或毫秒）、
-    ISO 字符串（如 2026-10-18T12:13:54Z）。解析失败返回 0（视为未知，靠 401 兜底强刷）。
-    上游 qoder_core 拿 ISO 字符串直接和 time.time() 相减会 TypeError，这里是修复点。"""
-    if v in (None, "", 0, "0"):
-        return 0
-    if isinstance(v, bool):
-        return 0
-    if isinstance(v, (int, float)):
-        n = float(v)
-        return int(n / 1000) if n > 1e12 else int(n)
-    s = str(v).strip()
-    if s.isdigit():
-        n = float(s)
-        return int(n / 1000) if n > 1e12 else int(n)
-    try:
-        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return int(dt.timestamp())
-    except Exception:
-        return 0
 
 
 # ── token 刷新 ───────────────────────────────────────────
@@ -285,13 +276,6 @@ def do_refresh(refresh_token):
 
 
 # ── 账号持久化（轮换后的 token 写回文件，避免越用越失效）──
-def atomic_write_json(path, data):
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
-
-
 def _acct_key(acc):
     return (str(acc.get("uid") or "").strip()
             or str(acc.get("refreshToken") or "")[:24]
@@ -414,26 +398,33 @@ def load_accounts():
 
 # ── 签到流程 ─────────────────────────────────────────────
 def ensure_token(acc, force=False):
+    """确保 accessToken 可用。返回 (ok, msg, needs_login)。"""
     margin = refresh_margin() * 3600
     at = acc.get("accessToken") or ""
     exp = coerce_exp(acc.get("expiresAt")) or (jwt_exp(at) if at else 0)
     if at and not force and (not exp or exp - time.time() > margin):
-        return True, ""
+        return True, "", False
     rt = acc.get("refreshToken") or ""
     if not rt:
-        return False, "没有 refreshToken，且 accessToken 不可用"
+        return False, "没有 refreshToken，且 accessToken 不可用", True
+    if _budget_left() <= 1:
+        return False, "本次运行时间预算耗尽，未刷新 token，等下轮", False
     r = do_refresh(rt)
     if not r:
+        if _budget_left() <= 1:
+            if at and (not exp or exp > time.time()):
+                return True, "刷新超时，沿用未过期 accessToken", False
+            return False, "本次运行时间预算耗尽，未能刷新 token，等下轮", False
         if at and (not exp or exp > time.time()):
-            return True, "刷新失败，沿用未过期 accessToken"
-        return False, "refreshToken 刷新失败，需重新运行 qoder_extract.py 提取"
+            return True, "刷新失败，沿用未过期 accessToken", False
+        return False, "refreshToken 刷新失败，需重新运行 qoder_extract.py 提取", True
     acc["accessToken"] = r["accessToken"]
     acc["refreshToken"] = r["refreshToken"]
     acc["expiresAt"] = r.get("expiresAt") or jwt_exp(r["accessToken"])
     if not acc.get("uid"):
         acc["uid"] = jwt_uid(r["accessToken"])
     persist(acc, prev_rt=rt)
-    return True, "已刷新"
+    return True, "已刷新", False
 
 
 def _fmt(v):
@@ -447,7 +438,9 @@ def query_campaigns(acc):
     """GET 活动列表；401 时强刷 token 再试一次。返回 (status, data)。"""
     status, data, _ = api_call(PATH_CAMPAIGNS, token=acc["accessToken"])
     if status == 401:
-        ok2, _ = ensure_token(acc, force=True)
+        if _budget_left() <= 1:
+            return BUDGET_OUT_STATUS, {"error": "本次运行时间预算已耗尽，未能刷新 token"}
+        ok2, _, _ = ensure_token(acc, force=True)
         if ok2:
             status, data, _ = api_call(PATH_CAMPAIGNS, token=acc["accessToken"])
     return status, data
@@ -457,17 +450,23 @@ def run_account(acc):
     name = acc.get("name") or acc.get("uid") or _acct_key(acc)
     r = {"name": name, "uid": acc.get("uid") or "-", "phase": "error", "msg": "", "credits": 0}
 
-    ok, msg = ensure_token(acc)
+    ok, msg, needs_login = ensure_token(acc)
     if not ok:
-        r["phase"] = "login_required"
+        r["phase"] = "login_required" if needs_login else "error"
         r["msg"] = msg
         return r
 
     times, wait = empty_retry_plan()
-    benefits, used = [], 0
+    benefits, used, budget_hit = [], 0, False
     for attempt in range(1, times + 1):
-        used = attempt
+        if _budget_left() <= 1:
+            budget_hit = True
+            break
         status, data = query_campaigns(acc)
+        if status == BUDGET_OUT_STATUS:
+            budget_hit = True
+            break
+        used = attempt
         if status == 401:
             r["phase"] = "login_required"
             r["msg"] = "token 无效且刷新失败，请重新提取（qoder_extract.py）"
@@ -484,15 +483,32 @@ def run_account(acc):
             break
         # 空列表 ≠ 今日已领：每日活动刚刷新时可能短暂查不到，稍等重查
         if wait:
+            if _budget_left() <= wait + 2:
+                budget_hit = True
+                break
             time.sleep(wait)
+
+    if not used and budget_hit:
+        r["phase"] = "error"
+        r["msg"] = "本次运行时间预算耗尽，未完成活动查询，等下轮"
+        return r
 
     claimable = [c for c in benefits if c.get("claimStatus") == "CLAIMABLE"]
 
     if claimable:
-        got, fail = 0, 0
-        for c in claimable:
+        got, fail, claim_budget_hit = 0, 0, False
+        for idx, c in enumerate(claimable):
+            remaining_claims = len(claimable) - idx
+            if _budget_left() <= 1:
+                fail += remaining_claims
+                claim_budget_hit = True
+                break
             cid = str(c.get("campaignId") or "")
             s2, d2, _ = api_call(PATH_CLAIM.replace("{cid}", cid), "POST", token=acc["accessToken"], body={})
+            if s2 == BUDGET_OUT_STATUS:
+                fail += remaining_claims
+                claim_budget_hit = True
+                break
             dd = d2.get("data") if isinstance(d2, dict) and isinstance(d2.get("data"), dict) else d2
             okk = s2 == 200 and isinstance(dd, dict) and dd.get("status") == "CLAIMED"
             if okk:
@@ -506,7 +522,10 @@ def run_account(acc):
                 fail += 1
         if fail:
             r["phase"] = "error"
-            r["msg"] = "%d/%d 个活动领取失败" % (fail, len(claimable))
+            if claim_budget_hit:
+                r["msg"] = "%d/%d 个活动领取失败（本次运行时间预算耗尽）" % (fail, len(claimable))
+            else:
+                r["msg"] = "%d/%d 个活动领取失败" % (fail, len(claimable))
         else:
             r["phase"] = "claimed"
             r["credits"] = got
@@ -522,7 +541,10 @@ def run_account(acc):
         return r
     if not benefits:
         r["phase"] = "pending"
-        r["msg"] = "活动列表为空（未下发或上游抖动，已连查 %d 次），等下轮" % used
+        if budget_hit:
+            r["msg"] = "活动列表为空（未下发或上游抖动，已查 %d 次后本次时间预算耗尽），等下轮" % used
+        else:
+            r["msg"] = "活动列表为空（未下发或上游抖动，已连查 %d 次），等下轮" % used
         return r
     r["phase"] = "pending"
     r["msg"] = "活动未下发，等下轮"
@@ -530,59 +552,71 @@ def run_account(acc):
 
 
 # ── 推送（留空即关闭）─────────────────────────────────────
+def _push_timeout():
+    """推送是可选的收尾动作，不能拖穿本次运行的时间预算。"""
+    left = _budget_left()
+    return min(10.0, left) if left > 1 else 0
+
+
 def push(title, text):
     key = qywx_token().split("key=")[-1].strip()
     if key:
-        try:
-            req = urllib.request.Request(
-                QYWX_URL + key,
-                data=json.dumps({"msgtype": "text", "text": {"content": "%s\n%s" % (title, text)}}).encode("utf-8"),
-                headers={"Content-Type": "application/json"})
-            rr = json.loads(urllib.request.urlopen(req, timeout=10).read().decode("utf-8"))
-            print("%s [企业微信] errcode=%s" % ("✅" if rr.get("errcode") == 0 else "❌", rr.get("errcode")))
-        except Exception as e:
-            print("❌ [企业微信] %s" % e)
+        timeout = _push_timeout()
+        if timeout > 0:
+            try:
+                req = urllib.request.Request(
+                    QYWX_URL + key,
+                    data=json.dumps({"msgtype": "text", "text": {"content": "%s\n%s" % (title, text)}}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"})
+                rr = json.loads(urllib.request.urlopen(req, timeout=timeout).read().decode("utf-8"))
+                print("%s [企业微信] errcode=%s" % ("✅" if rr.get("errcode") == 0 else "❌", rr.get("errcode")))
+            except Exception as e:
+                print("❌ [企业微信] %s" % e)
+        else:
+            print("⚠️ [企业微信] 时间预算不足，跳过通知")
     pp = plusplus_token()
     if pp:
-        try:
-            req = urllib.request.Request(
-                PUSHPLUS_URL,
-                data=json.dumps({"token": pp, "title": title, "content": text, "template": "txt"}).encode("utf-8"),
-                headers={"Content-Type": "application/json"}, method="POST")
-            urllib.request.urlopen(req, timeout=10)
-            print("✅ [PushPlus] 推送成功")
-        except Exception as e:
-            print("❌ [PushPlus] %s" % e)
+        timeout = _push_timeout()
+        if timeout > 0:
+            try:
+                req = urllib.request.Request(
+                    PUSHPLUS_URL,
+                    data=json.dumps({"token": pp, "title": title, "content": text, "template": "txt"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"}, method="POST")
+                urllib.request.urlopen(req, timeout=timeout)
+                print("✅ [PushPlus] 推送成功")
+            except Exception as e:
+                print("❌ [PushPlus] %s" % e)
+        else:
+            print("⚠️ [PushPlus] 时间预算不足，跳过通知")
     hook = webhook_url()
     if hook:
-        try:
-            req = urllib.request.Request(
-                hook,
-                data=json.dumps({"title": title, "content": text}).encode("utf-8"), method="POST",
-                headers={"Content-Type": "application/json"})
-            urllib.request.urlopen(req, timeout=10)
-            print("✅ [Webhook] 推送成功")
-        except Exception as e:
-            print("❌ [Webhook] %s" % e)
+        timeout = _push_timeout()
+        if timeout > 0:
+            try:
+                req = urllib.request.Request(
+                    hook,
+                    data=json.dumps({"title": title, "content": text}).encode("utf-8"), method="POST",
+                    headers={"Content-Type": "application/json"})
+                urllib.request.urlopen(req, timeout=timeout)
+                print("✅ [Webhook] 推送成功")
+            except Exception as e:
+                print("❌ [Webhook] %s" % e)
+        else:
+            print("⚠️ [Webhook] 时间预算不足，跳过通知")
 
 
 # ── 日志（JSON Lines，风格与 signin.log 一致）─────────────
 def log_run(trigger, results, claimed, already, pending, bad):
-    rec = {
-        "time": bj(),
-        "script": "qoder_checkin",
-        "trigger": trigger,
-        "result": "CLAIMED" if claimed else ("ALREADY" if already and not bad and not pending
-                                             else ("PENDING" if pending and not bad else
-                                                   ("ERROR" if bad else "NONE"))),
-        "summary": {"claimed": claimed, "already": already, "pending": pending, "failed": bad},
-        "results": results,
-    }
-    try:
-        with open(LOG_FILE, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
-    except Exception as e:
-        print("⚠️ [日志] 写入失败: %s" % e)
+    result = ("CLAIMED" if claimed else ("ALREADY" if already and not bad and not pending
+              else ("PENDING" if pending and not bad else ("ERROR" if bad else "NONE"))))
+    rec = result_record("qoder_checkin", result, trigger=trigger,
+                        summary={"claimed": claimed, "already": already, "pending": pending, "failed": bad},
+                        results=results)
+    if _budget_warning:
+        rec["config_warning"] = _budget_warning
+    if not append_jsonl(LOG_FILE, rec):
+        print("⚠️ [日志] 写入失败")
 
 
 # ── 主流程 ───────────────────────────────────────────────
@@ -590,11 +624,26 @@ PHASE_LABEL = {"claimed": "✅ 签到成功", "already": "☑️ 已领取", "pe
                "login_required": "🔑 需重新提取", "error": "❌ 失败"}
 
 
+def exit_code_for(results):
+    """0=全部成功/已领/待下发；3=有账号需重新提取凭据；1=其余失败。
+
+    3 专用于“需登录”，不再与普通失败的 2 混用（run_all_checkin.py 按步骤显式映射）。
+    """
+    if any(r.get("phase") == "login_required" for r in results):
+        return EXIT_LOGIN_REQUIRED
+    if any(r.get("phase") == "error" for r in results):
+        return EXIT_FAIL
+    return EXIT_OK
+
+
 def main(argv):
     args = [a.lower() for a in argv]
     if "--help" in args or "-h" in args:
         print(__doc__)
-        return 0
+        return EXIT_OK
+    _start_budget()
+    if _budget_warning:
+        print("⚠️ %s" % _budget_warning)
     trigger = "poll" if ("silent-poll" in args or "poll" in args) else "checkin"
 
     accounts = load_accounts()
@@ -603,10 +652,10 @@ def main(argv):
         log_run(trigger, [{"name": "-", "uid": "-", "phase": "login_required",
                            "msg": "没有账号凭据，先运行 qoder_extract.py", "credits": 0}],
                 0, 0, 0, 1)
-        return 1
+        return EXIT_LOGIN_REQUIRED
 
     print("=" * 56)
-    print("  🤖 Qoder 每日自动签到  %s  (trigger=%s)" % (bj(), trigger))
+    print("  🤖 Qoder 每日自动签到  %s  (trigger=%s)" % (bj_now(), trigger))
     print("  账号 %d 个 · 端点 %s" % (len(accounts), base_urls()[0]))
     print("=" * 56)
 
@@ -631,13 +680,13 @@ def main(argv):
 
     log_run(trigger, results, claimed, already, pending, bad)
 
-    lines = ["🤖 Qoder 每日签到 %s" % bj(),
+    lines = ["🤖 Qoder 每日签到 %s" % bj_now(),
              "成功 %d · 已领 %d · 待下发 %d · 失败 %d" % (claimed, already, pending, bad)]
     for r in results:
         lines.append("%s %s(%s): %s" % (PHASE_LABEL.get(r["phase"], r["phase"]), r["name"], r["uid"], r["msg"]))
     push("🤖 Qoder 每日签到", "\n".join(lines))
 
-    return 0 if bad == 0 else 2
+    return exit_code_for(results)
 
 
 if __name__ == "__main__":
@@ -651,5 +700,5 @@ if __name__ == "__main__":
         except Exception:
             pass
         print("💥 未捕获异常: %s: %s" % (type(_e).__name__, _e))
-        _code = 2
+        _code = EXIT_FAIL
     sys.exit(_code)

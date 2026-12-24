@@ -20,9 +20,11 @@ run_all_checkin.py → signin.py silent-poll
 
 运行时按布局分两种：5.12 起 Electron 主体在 `versions\<版本>\WorkBuddy-app.exe`，根目录的 `WorkBuddy.exe` 只是启动器——它不执行 `-e`，只往 stdout 打一行 `activation-log` 就拉起子进程。脚本取最高版本的 `WorkBuddy-app.exe`，旧布局才退回根目录的 `WorkBuddy.exe`；多版本共存不需要手工指定，`WORKBUDDY_EXE` 仍可强制覆盖。
 
-macOS 下运行时从 `/Applications/WorkBuddy.app/Contents/Info.plist` 的 `CFBundleExecutable` 读出（当前为 `Contents/MacOS/Electron`），`~/Applications/WorkBuddy.app` 也认；凭据解密走同一个 `AUTH_HELPER_JS`，`signin.py doctor` 可复核。WorkBuddy 5.13.1 起客户端把凭据迁到 `~/.workbuddy/auth/`（Windows / macOS 一致），旧位置会残留停止更新的过期文件，脚本因此优先读 `~/.workbuddy/auth/workbuddy-desktop.info`，旧位置仅作兜底。
+macOS 下运行时从 `/Applications/WorkBuddy.app/Contents/Info.plist` 的 `CFBundleExecutable` 读出（当前为 `Contents/MacOS/Electron`），`~/Applications/WorkBuddy.app` 也认；凭据解密走独立助手 `scripts/workbuddy_auth_helper.cjs`（由客户端以 `ELECTRON_RUN_AS_NODE=1` 直接执行），`signin.py doctor` 可复核。WorkBuddy 5.13.1 起客户端把凭据迁到 `~/.workbuddy/auth/`（Windows / macOS 一致），旧位置会残留停止更新的过期文件，脚本因此优先读 `~/.workbuddy/auth/workbuddy-desktop.info`，旧位置仅作兜底。
 
 ## 任务
+
+任务时点与时限集中定义在 `scripts/schedule.json`（`unified` / `streak`），安装脚本直接读取；下表为当前默认值。
 
 | 任务名 | 用途 | 触发 | 时限 | 隐藏 |
 |---|---|---|---|---|

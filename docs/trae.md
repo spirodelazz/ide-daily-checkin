@@ -42,6 +42,8 @@
 
 单系统独立部署（`install-trae-windows.ps1`）注册下面两个隐藏任务：
 
+任务名、时点、参数与超时由 `scripts/schedule.json` 的 `trae.windows` 提供，安装脚本直接读取；下表为当前默认值。
+
 | 任务名 | 用途 | 触发 | 执行链 | 超时 |
 |---|---|---|---|---|
 | `TraeAutoSignin` | 每日签到 | 00:20 | `wscript trae_hidden.vbs schedule` → node | 5 分钟 |

@@ -4,7 +4,7 @@
 # boot (StartWhenAvailable), independent Daily triggers for the poll task.
 # Runs node via a wscript wrapper so no console window flashes.
 #
-# Creates two scheduled tasks:
+# Creates two scheduled tasks (names / times / args read from schedule.json):
 #   1) TraeAutoSignin   daily 00:20      trae_checkin_api.mjs (trigger=schedule)
 #   2) TraeSigninPoll   daily 12:00/20:00 (trigger=poll)
 #
@@ -16,6 +16,15 @@
 #   Unregister-ScheduledTask -TaskName "TraeAutoSignin","TraeSigninPoll" -Confirm:$false
 
 $ErrorActionPreference = "Stop"
+
+$scheduleFile = Join-Path $PSScriptRoot "schedule.json"
+if (-not (Test-Path $scheduleFile)) {
+    Write-Host "schedule.json not found next to this script." -ForegroundColor Red
+    exit 1
+}
+$traeJobs = (Get-Content $scheduleFile -Raw -Encoding UTF8 | ConvertFrom-Json).trae.windows
+$checkinJob = $traeJobs.checkin
+$pollJob = $traeJobs.poll
 
 # ====== rarely needed; set manually only if auto-detect fails ======
 $ManualNode = ""   # e.g. C:\Program Files\nodejs\node.exe
@@ -76,26 +85,29 @@ Write-Host "[3/3] create scheduled tasks ..." -NoNewline
 try {
     $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive
 
-    # Task 1: daily checkin (00:20)
-    $act1 = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "`"$vbs`" schedule" -WorkingDirectory $PSScriptRoot
-    $tri1 = New-ScheduledTaskTrigger -Daily -At "00:20"
+    # Task 1: daily checkin (default 00:20)
+    $act1 = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "`"$vbs`" $($checkinJob.args) `"$node`"" -WorkingDirectory $PSScriptRoot
+    $tri1 = @()
+    foreach ($hh in $checkinJob.daily) {
+        $tri1 += New-ScheduledTaskTrigger -Daily -At $hh
+    }
     $set1 = New-ScheduledTaskSettingsSet -StartWhenAvailable -Hidden `
             -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries `
-            -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
-    Register-ScheduledTask -TaskName "TraeAutoSignin" `
+            -ExecutionTimeLimit (New-TimeSpan -Minutes ([int]$checkinJob.limit_minutes))
+    Register-ScheduledTask -TaskName $checkinJob.task `
         -Action $act1 -Trigger $tri1 -Settings $set1 -Principal $principal `
         -Description "Trae CN daily auto checkin (pure API, no client launch)" -Force | Out-Null
 
-    # Task 2: poll (12:00 / 20:00) - independent Daily triggers
+    # Task 2: poll (default 12:00 / 20:00) - independent Daily triggers
     $tri2 = @()
-    foreach ($hh in @("12:00", "20:00")) {
+    foreach ($hh in $pollJob.daily) {
         $tri2 += New-ScheduledTaskTrigger -Daily -At $hh
     }
-    $act2 = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "`"$vbs`" poll" -WorkingDirectory $PSScriptRoot
+    $act2 = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "`"$vbs`" $($pollJob.args) `"$node`"" -WorkingDirectory $PSScriptRoot
     $set2 = New-ScheduledTaskSettingsSet -StartWhenAvailable -Hidden `
             -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries `
-            -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
-    Register-ScheduledTask -TaskName "TraeSigninPoll" `
+            -ExecutionTimeLimit (New-TimeSpan -Minutes ([int]$pollJob.limit_minutes))
+    Register-ScheduledTask -TaskName $pollJob.task `
         -Action $act2 -Trigger $tri2 -Settings $set2 -Principal $principal `
         -Description "Trae CN checkin poll (catch-up)" -Force | Out-Null
 } catch {
@@ -109,8 +121,8 @@ Write-Host " done" -ForegroundColor Green
 Write-Host ""
 Write-Host "Two scheduled tasks registered:" -ForegroundColor Green
 foreach ($row in @(
-    @{ Name = "TraeAutoSignin"; When = "daily 00:20"; What = "checkin" },
-    @{ Name = "TraeSigninPoll"; When = "daily 12:00/20:00"; What = "poll catch-up" }
+    @{ Name = $checkinJob.task; When = ("daily " + ($checkinJob.daily -join "/")); What = "checkin" },
+    @{ Name = $pollJob.task; When = ("daily " + ($pollJob.daily -join "/")); What = "poll catch-up" }
 )) {
     $t = Get-ScheduledTask -TaskName $row.Name
     $i = Get-ScheduledTaskInfo -TaskName $row.Name
@@ -125,6 +137,6 @@ Write-Host "Verify:" -ForegroundColor DarkGray
 Write-Host "  Get-Content '$logFile' -Tail 3" -ForegroundColor DarkGray
 Write-Host ""
 Write-Host "Uninstall (both):" -ForegroundColor DarkGray
-Write-Host '  Unregister-ScheduledTask -TaskName "TraeAutoSignin" -Confirm:$false' -ForegroundColor DarkGray
-Write-Host '  Unregister-ScheduledTask -TaskName "TraeSigninPoll" -Confirm:$false' -ForegroundColor DarkGray
+Write-Host ('  Unregister-ScheduledTask -TaskName "' + $checkinJob.task + '" -Confirm:$false') -ForegroundColor DarkGray
+Write-Host ('  Unregister-ScheduledTask -TaskName "' + $pollJob.task + '" -Confirm:$false') -ForegroundColor DarkGray
 Write-Host ""

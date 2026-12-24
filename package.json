@@ -1,0 +1,14 @@
+{
+  "name": "ide-daily-checkin",
+  "private": true,
+  "description": "Dev/CI tooling only; runtime Node scripts have no npm dependencies",
+  "scripts": {
+    "lint": "eslint scripts tests/node",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1"
+  }
+}

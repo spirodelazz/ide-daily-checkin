@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 
 const NO = 116, OO = 99, RO = 5, $O = 16, MO = 0, LO = 0, Jm = 6, pv = 32, vh = 64, AES128 = 16, IVLEN = 16, PO = 64;
 const qoe = Uint8Array.from([82,9,106,213,48,54,165,56,191,64,163,158,129,243,215,251,124,227,57,130,155,47,255,135,52,142,67,68,196,222,233,203,84,123,148,50,166,194,35,61,238,76,149,11,66,250,195,78,8,46,161,102,40,217,36,178,118,91,162,73,109,139,209,37]);
@@ -24,6 +25,28 @@ export function storagePath() {
     return path.join(os.homedir(), 'Library', 'Application Support', 'Trae CN', 'User', 'globalStorage', 'storage.json');
   }
   return path.join(os.homedir(), 'AppData', 'Roaming', 'Trae CN', 'User', 'globalStorage', 'storage.json');
+}
+
+// macOS .app 包内的可执行文件：优先读 Info.plist 的 CFBundleExecutable，读不到再退回 Electron。
+export function macAppExecutable(appDir) {
+  const contents = path.join(appDir, 'Contents');
+  try {
+    const plist = path.join(contents, 'Info.plist');
+    if (fs.existsSync(plist)) {
+      const name = execFileSync('plutil', ['-extract', 'CFBundleExecutable', 'raw', '-o', '-', plist], {
+        encoding: 'utf-8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+      if (name) {
+        const exe = path.join(contents, 'MacOS', name);
+        if (fs.existsSync(exe)) return exe;
+      }
+    }
+  } catch { /* 非 macOS / 无 plutil / plist 无法解析时走兜底 */ }
+  for (const legacy of ['Electron', 'Trae CN']) {
+    const exe = path.join(contents, 'MacOS', legacy);
+    if (fs.existsSync(exe)) return exe;
+  }
+  return null;
 }
 
 export function readStorage() {

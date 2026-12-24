@@ -4,7 +4,7 @@
 # StartWhenAvailable (catch-up after boot/sleep), independent Daily triggers
 # for the poll task (repetition intervals get skipped permanently when missed).
 #
-# Creates two scheduled tasks:
+# Creates two scheduled tasks (names / times / args read from schedule.json):
 #   1) QoderAutoSignin   daily 10:10            qoder_checkin.py silent
 #   2) QoderSigninPoll   daily 11/15/19/23      qoder_checkin.py silent-poll
 #
@@ -21,6 +21,15 @@
 #   Unregister-ScheduledTask -TaskName "QoderSigninPoll" -Confirm:$false
 
 $ErrorActionPreference = "Stop"
+
+$scheduleFile = Join-Path $PSScriptRoot "schedule.json"
+if (-not (Test-Path $scheduleFile)) {
+    Write-Host "schedule.json not found next to this script." -ForegroundColor Red
+    exit 1
+}
+$qoderJobs = (Get-Content $scheduleFile -Raw -Encoding UTF8 | ConvertFrom-Json).qoder.windows
+$checkinJob = $qoderJobs.checkin
+$pollJob = $qoderJobs.poll
 
 # ====== rarely needed; set manually only if auto-detect fails ======
 $ManualPythonw = ""   # e.g. C:\Python313\pythonw.exe
@@ -90,28 +99,31 @@ Write-Host "[3/3] create scheduled tasks ..." -NoNewline
 try {
     $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive
 
-    # Task 1: daily checkin (10:10, right after the 10:00 credit refresh)
-    $act1 = New-ScheduledTaskAction -Execute $pythonw -Argument "`"$checkin`" silent" -WorkingDirectory $dir
-    $tri1 = New-ScheduledTaskTrigger -Daily -At "10:10"
+    # Task 1: daily checkin (default 10:10, right after the 10:00 credit refresh)
+    $act1 = New-ScheduledTaskAction -Execute $pythonw -Argument "`"$checkin`" $($checkinJob.args)" -WorkingDirectory $dir
+    $tri1 = @()
+    foreach ($hh in $checkinJob.daily) {
+        $tri1 += New-ScheduledTaskTrigger -Daily -At $hh
+    }
     $set1 = New-ScheduledTaskSettingsSet -StartWhenAvailable -Hidden `
             -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries `
-            -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
-    Register-ScheduledTask -TaskName "QoderAutoSignin" `
+            -ExecutionTimeLimit (New-TimeSpan -Minutes ([int]$checkinJob.limit_minutes))
+    Register-ScheduledTask -TaskName $checkinJob.task `
         -Action $act1 -Trigger $tri1 -Settings $set1 -Principal $principal `
         -Description "Qoder daily auto checkin (silent, claim idempotent)" -Force | Out-Null
 
-    # Task 2: poll (11:00/15:00/19:00/23:00) - independent Daily triggers, not a repetition
+    # Task 2: poll (default 11/15/19/23) - independent Daily triggers, not a repetition
     # interval: missed repetitions are skipped forever, missed independent
     # triggers are made up on next boot (StartWhenAvailable).
     $tri2 = @()
-    foreach ($hh in @("11:00", "15:00", "19:00", "23:00")) {
+    foreach ($hh in $pollJob.daily) {
         $tri2 += New-ScheduledTaskTrigger -Daily -At $hh
     }
-    $act2 = New-ScheduledTaskAction -Execute $pythonw -Argument "`"$checkin`" silent-poll" -WorkingDirectory $dir
+    $act2 = New-ScheduledTaskAction -Execute $pythonw -Argument "`"$checkin`" $($pollJob.args)" -WorkingDirectory $dir
     $set2 = New-ScheduledTaskSettingsSet -StartWhenAvailable -Hidden `
             -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries `
-            -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
-    Register-ScheduledTask -TaskName "QoderSigninPoll" `
+            -ExecutionTimeLimit (New-TimeSpan -Minutes ([int]$pollJob.limit_minutes))
+    Register-ScheduledTask -TaskName $pollJob.task `
         -Action $act2 -Trigger $tri2 -Settings $set2 -Principal $principal `
         -Description "Qoder checkin poll (campaign not issued yet -> retry)" -Force | Out-Null
 } catch {
@@ -125,8 +137,8 @@ Write-Host " done" -ForegroundColor Green
 Write-Host ""
 Write-Host "Two scheduled tasks registered:" -ForegroundColor Green
 foreach ($row in @(
-    @{ Name = "QoderAutoSignin"; When = "daily 10:10"; What = "checkin" },
-    @{ Name = "QoderSigninPoll"; When = "daily 11/15/19/23"; What = "poll catch-up" }
+    @{ Name = $checkinJob.task; When = ("daily " + ($checkinJob.daily -join "/")); What = "checkin" },
+    @{ Name = $pollJob.task; When = ("daily " + ($pollJob.daily -join "/")); What = "poll catch-up" }
 )) {
     $t = Get-ScheduledTask -TaskName $row.Name
     $i = Get-ScheduledTaskInfo -TaskName $row.Name
@@ -141,6 +153,6 @@ Write-Host "Verify:" -ForegroundColor DarkGray
 Write-Host "  Get-Content '$logFile' -Tail 3" -ForegroundColor DarkGray
 Write-Host ""
 Write-Host "Uninstall (both):" -ForegroundColor DarkGray
-Write-Host '  Unregister-ScheduledTask -TaskName "QoderAutoSignin" -Confirm:$false' -ForegroundColor DarkGray
-Write-Host '  Unregister-ScheduledTask -TaskName "QoderSigninPoll" -Confirm:$false' -ForegroundColor DarkGray
+Write-Host ('  Unregister-ScheduledTask -TaskName "' + $checkinJob.task + '" -Confirm:$false') -ForegroundColor DarkGray
+Write-Host ('  Unregister-ScheduledTask -TaskName "' + $pollJob.task + '" -Confirm:$false') -ForegroundColor DarkGray
 Write-Host ""
